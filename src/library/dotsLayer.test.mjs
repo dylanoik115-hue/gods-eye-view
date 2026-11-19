@@ -101,3 +101,14 @@ test('a failed reload keeps the last dots and reports the error', async (t) => {
   await h.layer.destroy();
   assert.equal(h.dots().length, 0);
 });
+
+test('its Data Layers row has controls (zoom, remove) and no legend error', () => {
+  const layer = createLibraryDotsLayer(entry, {
+    source: { loadDataset: async () => taxis(1) },
+    onZoom: () => {},
+    onRemove: () => {},
+  });
+  const controls = layer.getRowControls();
+  assert.ok(controls, 'row controls build');
+  assert.ok(layer.getExtent());
+});

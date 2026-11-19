@@ -1158,7 +1158,12 @@ export function createLibraryDotsLayer(
     /** Where the dots are, for Zoom to layer. */
     getExtent: () => extent,
     getRowControls: () =>
-      libraryRowControls(() => extent, onZoom, onRemove, null),
+      libraryRowControls(
+        () => extent,
+        onZoom,
+        onRemove,
+        colorByLegend(entry.display),
+      ),
     /** QA/test view of the current load. */
     getDiagnostics() {
       return { count, loading, ticking: timer !== null };
