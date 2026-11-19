@@ -33,6 +33,14 @@ import { NO_IMAGERY_HOST, resolveImageryHost } from '../maps/imageryHost.js';
 import { msg, t } from '../i18n/index.js';
 import { libraryLayerId } from './manifest.js';
 import { createRoadSnapper } from './roadSnap.js';
+import { metresBetween } from './roadRoute.js';
+import {
+  createLiveTracker,
+  legIndex,
+  legOf,
+  placeOn,
+  routeSegment,
+} from './liveTracks.js';
 import { coverageExtent, featureExtent } from './extent.js';
 import { RELIEF_CLASSES, metresPerPixel, terrariumToRelief } from './relief.js';
 
@@ -1022,82 +1030,39 @@ const LIVE_DOT_PX = 5;
  * on an Apple M4). About street level for a low-lying city.
  */
 const LIVE_DOT_HEIGHT_M = 25;
-/** Past `cacheSeconds`, so each tick finds the cached copy expired. */
-const LIVE_DOT_TICK_SLACK_MS = 2000;
+/** How often the layer checks whether the next snapshot is due, ms. */
+const LIVE_POLL_MS = 1_000;
+/** The same snapshot came back: ask again this soon, ms… */
+const LIVE_RETRY_MS = 2_000;
+/** …this many times, then wait a whole interval. */
+const LIVE_RETRIES_MAX = 15;
 /**
- * Live dots carry no ids, so each load is matched to the last: a dot takes
- * the nearest unclaimed dot of the last load within this many metres as
- * where it was (a taxi covers about this in a minute), and glides from there.
+ * The next snapshot is asked for this long before it is expected, so the
+ * layer's clock creeps up to the feed's (a repeat answer costs a retry).
  */
-const LIVE_DOT_MATCH_M = 800;
-/** Closer than this, a matched dot holds rather than glides. */
-const LIVE_DOT_STILL_M = 12;
+const LIVE_EARLY_MS = 1_500;
 /**
- * Moving dots draw a trail along the way they glide, its dashes flowing the
+ * A vehicle's move ends this long after the next snapshot is expected: it
+ * is still moving when its next fix comes, and goes on from where it is,
+ * rather than standing and jumping.
+ */
+const LIVE_ARRIVE_SLACK_MS = 2_500;
+/** Moves shorter than this are drawn straight, not routed on roads. */
+const LIVE_ROUTE_MIN_M = 30;
+/** Road routes worked out per snapshot at most (nearest the view first). */
+const LIVE_ROUTES_MAX = 400;
+/** Roads are loaded, and moves routed on them, with the eye below this. */
+const LIVE_ROAD_EYE_MAX_M = 6_000;
+/** Roads are loaded round where the camera looks, at most this far from under the eye. */
+const LIVE_ROAD_LOOK_MAX_M = 1_000;
+/**
+ * Moving dots draw a trail along the way they go, its dashes flowing the
  * way they go: from afar a taxi moves a pixel a second, and the flow is what
  * reads as traffic. Hidden below this eye height, where the cars are models.
  */
 const LIVE_TRAIL_MIN_EYE_M = 1_100;
 const LIVE_TRAIL_CELL_M = 30;
-/** Candidates kept per dot when matching (nearest first). */
-const LIVE_DOT_CANDIDATES = 4;
 const METRES_PER_DEG = 111_320;
-
-/**
- * Match this load's positions to the last load's: for each new position,
- * the index of the last-load position it most likely moved from, or -1.
- * Pairs within `maxM` are claimed nearest first, each old position once.
- * A grid keeps it near-linear for thousands of points.
- * @param {Array<{lat: number, lon: number}>} previous
- * @param {Array<{lat: number, lon: number}>} next
- * @param {number} [maxM]
- * @returns {Int32Array}
- */
-export function matchLiveDots(previous, next, maxM = LIVE_DOT_MATCH_M) {
-  const result = new Int32Array(next.length).fill(-1);
-  if (!previous.length || !next.length) return result;
-  const cell = maxM / METRES_PER_DEG;
-  const key = (lat, lon) => `${Math.floor(lat / cell)},${Math.floor(lon / cell)}`;
-  const grid = new Map();
-  previous.forEach((point, index) => {
-    const k = key(point.lat, point.lon);
-    let bucket = grid.get(k);
-    if (!bucket) grid.set(k, (bucket = []));
-    bucket.push(index);
-  });
-  const pairs = [];
-  next.forEach((point, index) => {
-    const row = Math.floor(point.lat / cell);
-    const col = Math.floor(point.lon / cell);
-    const cos = Math.cos((point.lat * Math.PI) / 180);
-    const best = [];
-    for (let dr = -1; dr <= 1; dr++)
-      for (let dc = -1; dc <= 1; dc++) {
-        const bucket = grid.get(`${row + dr},${col + dc}`);
-        if (!bucket) continue;
-        for (const j of bucket) {
-          const other = previous[j];
-          const dy = (other.lat - point.lat) * METRES_PER_DEG;
-          const dx = (other.lon - point.lon) * METRES_PER_DEG * cos;
-          const d = Math.hypot(dx, dy);
-          if (d > maxM) continue;
-          if (best.length < LIVE_DOT_CANDIDATES) best.push([d, j]);
-          else if (d < best[best.length - 1][0]) best[best.length - 1] = [d, j];
-          else continue;
-          best.sort((a, b) => a[0] - b[0]);
-        }
-      }
-    for (const [d, j] of best) pairs.push([d, index, j]);
-  });
-  pairs.sort((a, b) => a[0] - b[0]);
-  const taken = new Uint8Array(previous.length);
-  for (const [, i, j] of pairs) {
-    if (result[i] !== -1 || taken[j]) continue;
-    result[i] = j;
-    taken[j] = 1;
-  }
-  return result;
-}
 
 /**
  * With a vehicle model (`display.model`), a dot nearer the eye than this is
@@ -1109,7 +1074,7 @@ const LIVE_MODEL_MIN_PX = 36;
 
 /** Models drawn at most, nearest first. */
 const LIVE_MODEL_MAX = 200;
-/** How often near models move along their glide, ms (models have no clock). */
+/** How often vehicles step along their road routes and models move, ms. */
 const LIVE_MODEL_TICK_MS = 100;
 const DEG = Math.PI / 180;
 
@@ -1123,14 +1088,43 @@ function liveDotImage(css, opacity = 1) {
 /** A moving dot is drawn this much larger than one that holds. */
 const LIVE_DOT_MOVING_PX = 9;
 const LIVE_DOT_HOLDING_PX = 5;
+const LIVE_DOT_LOST_PX = 4;
+
+/** The feed's own time of a snapshot (its features' latest `timestamp`), or null. */
+export function liveSnapshotTime(features) {
+  let latest = null;
+  for (const feature of features || []) {
+    const time = Date.parse(feature?.properties?.timestamp);
+    if (Number.isFinite(time) && (latest === null || time > latest)) latest = time;
+  }
+  return latest;
+}
+
+/** A cheap signature of positions, to tell a repeat of a timeless feed. */
+function positionsKey(positions) {
+  let hash = positions.length;
+  const step = Math.max(1, positions.length >> 6);
+  for (let i = 0; i < positions.length; i += step)
+    hash =
+      (Math.imul(hash, 31) +
+        Math.round(positions[i].lat * 1e5) * 7 +
+        Math.round(positions[i].lon * 1e5)) |
+      0;
+  return `p${hash}`;
+}
 
 /**
  * A dense live dataset drawn as dots (`display.dots`): every point a small
- * dot at street height, drawn over the scene, in one draw-port set, loaded whole on enable and again
- * every `cacheSeconds` while on. No pins, stems or labels: a city's taxis are
- * thousands of unnamed positions, and the GeoJSON layer's per-record pins and
- * stems draw a few hundred of them at a time and walk them on every camera
- * move. Points only; other geometry is not drawn.
+ * dot at street height, drawn over the scene, in one draw-port set, loaded
+ * whole on enable and again as each new snapshot comes out. No pins, stems
+ * or labels: a city's taxis are thousands of unnamed positions. Points only;
+ * other geometry is not drawn.
+ *
+ * Positions carry no ids, so they are tracked (`liveTracks.js`): each keeps
+ * its id from snapshot to snapshot and moves from where it is drawn to its
+ * new fix, along the roads when the roads round the view are loaded, until
+ * just after the next snapshot is due. Snapshots are asked for on the feed's
+ * own clock (its `timestamp`), so none is missed or taken twice.
  * @param {object} entry Validated dataset entry with `display.dots`.
  * @param {{ source: object, onZoom?: Function|null, onRemove?: Function|null, requestRender?: (reason: string) => void, setInterval?: typeof setInterval, clearInterval?: typeof clearInterval }} options
  */
@@ -1150,7 +1144,7 @@ export function createLibraryDotsLayer(
     loadVehicleModel = null,
     /**
      * `(box, {signal}) => Promise<Array<{coordinates: [lon, lat][], oneway}>>`:
-     * drivable roads in a box, to put vehicle models on and turn along.
+     * drivable roads in a box, to route vehicles along and put models on.
      */
     loadRoads = null,
     now = () => Date.now(),
@@ -1162,27 +1156,28 @@ export function createLibraryDotsLayer(
   const cssFill = entry.display.color || DEFAULT_DATASET_COLOR;
   const color = cssColor(cssFill) ?? [1, 1, 1, 1];
   // Moving dots bright and larger; dots that hold (a taxi at a stand) small
-  // and faint, so what moves is what the eye finds.
-  const image = liveDotImage(cssFill);
-  const holdingImage = liveDotImage(cssFill, 0.45);
-  const tickMs = entry.source.cacheSeconds * 1000 + LIVE_DOT_TICK_SLACK_MS;
+  // and faint, so what moves is what the eye finds; ones the feed lost
+  // fainter still, for the one snapshot they are kept.
+  const looks = {
+    moving: { image: liveDotImage(cssFill), px: LIVE_DOT_MOVING_PX },
+    still: { image: liveDotImage(cssFill, 0.45), px: LIVE_DOT_HOLDING_PX },
+    new: { image: liveDotImage(cssFill, 0.45), px: LIVE_DOT_HOLDING_PX },
+    lost: { image: liveDotImage(cssFill, 0.2), px: LIVE_DOT_LOST_PX },
+  };
   /** Whether dots glide: icons on the renderer's clock, else still points. */
   let glides = false;
-  /** Where each drawn dot ends up, with its icon id, for the next match. */
-  let drawnDots = [];
-  let nextDotId = 0;
+  const tracker = createLiveTracker({ now });
   const holdId = `library-dots:${entry.id}`;
-  /** Each gliding dot's segment, by icon id: where near models are drawn from. */
-  const segments = new Map();
   /** The vehicle model: undefined until asked for, null when there is none. */
   let vehicle;
   let modelSet = null;
   let modelSetKind = null;
   let trailSet = null;
   let trails = [];
-  /** The roads near the eye, to put vehicle models on. */
+  /** The roads round the view, to route vehicles along and put models on. */
   const roads = createRoadSnapper({ loadRoads, isActive: () => enabled });
-  let modelTimer = null;
+  let fastTimer = null;
+  let fastTicks = 0;
   let modelsShown = false;
   const modelTint = cssColor(entry.display.modelColor || cssFill) ?? color;
   let viewer = null;
@@ -1196,6 +1191,18 @@ export function createLibraryDotsLayer(
   let error = null;
   let lastUpdate = null;
   let extent = coverageExtent(entry);
+  // The feed's clock: when the next snapshot is due, the last one's key and
+  // time, the gap between snapshots, and how far this clock runs past the
+  // feed's (the least seen of arrival minus snapshot time).
+  let dueAt = 0;
+  let lastKey = null;
+  let lastSnapshotAt = null;
+  const nominalMs = entry.source.cacheSeconds * 1000;
+  let gapMs = nominalMs;
+  let skewMs = null;
+  let retries = 0;
+  let repeats = 0;
+  let routed = 0;
 
   const render = () => requestRender(`library-dots:${entry.id}`);
 
@@ -1206,8 +1213,8 @@ export function createLibraryDotsLayer(
       /* its scene is already gone */
     }
     set = null;
-    drawnDots = [];
-    segments.clear();
+    tracker.clear();
+    lastKey = null;
     try {
       modelSet?.dispose();
     } catch {
@@ -1230,8 +1237,8 @@ export function createLibraryDotsLayer(
   function stop() {
     if (timer !== null) stopEvery(timer);
     timer = null;
-    if (modelTimer !== null) stopEvery(modelTimer);
-    modelTimer = null;
+    if (fastTimer !== null) stopEvery(fastTimer);
+    fastTimer = null;
     controller?.abort();
     controller = null;
     loading = false;
@@ -1254,91 +1261,120 @@ export function createLibraryDotsLayer(
   }
 
   /**
-   * Icons that glide from where the last load had them to where this load
-   * has them, over one refresh interval: matched by nearest position, since
-   * the feed has no ids. New ones appear where they are; gone ones go.
+   * A track's icon at `t`: on a road route, the leg it is on (the next leg
+   * is sent as it gets there); else straight to its fix, or standing.
    */
-  function glidingDots(positions) {
-    trails = [];
-    const match = matchLiveDots(drawnDots, positions);
-    const t0 = now();
-    const t1 = t0 + tickMs;
-    const next = [];
-    const items = positions.map((position, index) => {
-      const from = match[index] === -1 ? null : drawnDots[match[index]];
-      const dotId = from ? from.id : `d${nextDotId++}`;
-      next.push({ id: dotId, lat: position.lat, lon: position.lon });
-      segments.set(dotId, {
-        fromLat: from ? from.lat : position.lat,
-        fromLon: from ? from.lon : position.lon,
-        toLat: position.lat,
-        toLon: position.lon,
-        t0,
-        t1,
-      });
-      const to = at(position);
-      const cos = Math.cos((position.lat * Math.PI) / 180);
-      const moved = from
-        ? Math.hypot(
-            (from.lat - position.lat) * METRES_PER_DEG,
-            (from.lon - position.lon) * METRES_PER_DEG * cos,
-          )
-        : 0;
-      const gliding = Boolean(from) && moved >= LIVE_DOT_STILL_M;
-      if (gliding)
-        trails.push({
-          id: dotId,
-          positions: [at(from), to],
-          widthPx: 2,
-          mode: '3d',
-          style: {
-            kind: 'flow',
-            color: [color[0], color[1], color[2], 0.7],
-            repeat: Math.max(2, Math.round(moved / LIVE_TRAIL_CELL_M)),
-            duty: 0.5,
-            speed: 1.2,
-          },
-          // Under a 3D city's surface it still shows, as bright dashes.
-          depthFail: {
-            kind: 'dash',
-            color: [color[0], color[1], color[2], 0.9],
-            length: 12,
-          },
-        });
-      return {
-        id: dotId,
-        pos: to,
-        height: 'absolute',
-        disableDepthTest: Infinity,
-        image: gliding ? image : holdingImage,
-        size: gliding
-          ? [LIVE_DOT_MOVING_PX, LIVE_DOT_MOVING_PX]
-          : [LIVE_DOT_HOLDING_PX, LIVE_DOT_HOLDING_PX],
-        // Nearer than this the dot is a vehicle model instead.
-        ...(vehicle ? { displayRange: [LIVE_MODEL_RANGE_M, Infinity] } : {}),
-        motion: gliding
-          ? { kind: 'lerp', from: at(from), to, t0, t1 }
-          : { kind: 'hold' },
+  function iconFor(track, t) {
+    const seg = track.seg;
+    const look = looks[track.state] ?? looks.still;
+    let motion = { kind: 'hold' };
+    if (seg.path) {
+      const i = legIndex(seg, t);
+      track.leg = i;
+      const leg = legOf(seg, i);
+      motion = { kind: 'lerp', from: at(leg.from), to: at(leg.to), t0: leg.t0, t1: leg.t1 };
+    } else if (
+      seg.t1 > seg.t0 &&
+      (seg.fromLat !== seg.toLat || seg.fromLon !== seg.toLon)
+    ) {
+      motion = {
+        kind: 'lerp',
+        from: at({ lat: seg.fromLat, lon: seg.fromLon }),
+        to: at({ lat: seg.toLat, lon: seg.toLon }),
+        t0: seg.t0,
+        t1: seg.t1,
       };
-    });
-    drawnDots = next;
-    const live = new Set(next.map((dot) => dot.id));
-    for (const dotId of segments.keys()) if (!live.has(dotId)) segments.delete(dotId);
+    }
+    return {
+      id: track.id,
+      pos: at({ lat: seg.toLat, lon: seg.toLon }),
+      height: 'absolute',
+      disableDepthTest: Infinity,
+      image: look.image,
+      size: [look.px, look.px],
+      // Nearer than this the dot is a vehicle model instead.
+      ...(vehicle ? { displayRange: [LIVE_MODEL_RANGE_M, Infinity] } : {}),
+      motion,
+    };
+  }
+
+  /** A moving track's trail: along its route, or straight. */
+  function trailFor(track) {
+    const seg = track.seg;
+    const points = seg.path
+      ? seg.path.points
+      : [
+          { lat: seg.fromLat, lon: seg.fromLon },
+          { lat: seg.toLat, lon: seg.toLon },
+        ];
+    const length = seg.path
+      ? seg.path.total
+      : metresBetween(seg.fromLat, seg.fromLon, seg.toLat, seg.toLon);
+    return {
+      id: track.id,
+      positions: points.map(at),
+      widthPx: 2,
+      mode: '3d',
+      style: {
+        kind: 'flow',
+        color: [color[0], color[1], color[2], 0.7],
+        repeat: Math.max(2, Math.round(length / LIVE_TRAIL_CELL_M)),
+        duty: 0.5,
+        speed: 1.2,
+      },
+      // Under a 3D city's surface it still shows, as bright dashes.
+      depthFail: {
+        kind: 'dash',
+        color: [color[0], color[1], color[2], 0.9],
+        length: 12,
+      },
+    };
+  }
+
+  /** Put this snapshot's moves on the roads, where the roads are loaded. */
+  function routeMoves(tracks) {
+    routed = 0;
+    if (!roads.ready()) return;
+    for (const track of tracks.values()) {
+      if (routed >= LIVE_ROUTES_MAX) break;
+      if (track.state !== 'moving') continue;
+      const seg = track.seg;
+      if (
+        metresBetween(seg.fromLat, seg.fromLon, seg.toLat, seg.toLon) <
+          LIVE_ROUTE_MIN_M ||
+        !roads.covers(seg.fromLat, seg.fromLon) ||
+        !roads.covers(seg.toLat, seg.toLon)
+      )
+        continue;
+      const way = roads.route(seg.fromLat, seg.fromLon, seg.toLat, seg.toLon);
+      if (!way) continue;
+      routeSegment(seg, way.points);
+      routed++;
+    }
+  }
+
+  /** Icons (and trails) for every track after a snapshot. */
+  function glidingDots(positions, snapshotAt, arriveBy) {
+    const tracks = tracker.apply(positions, snapshotAt, arriveBy);
+    routeMoves(tracks);
+    const t = now();
+    const items = [];
+    trails = [];
+    for (const track of tracks.values()) {
+      items.push(iconFor(track, t));
+      if (track.state === 'moving') trails.push(trailFor(track));
+    }
     return items;
   }
 
-  /** Where a segment's vehicle is at `t`, with its course. */
-  function along(segment, t) {
-    const span = segment.t1 - segment.t0;
-    const f = span > 0 ? Math.min(1, Math.max(0, (t - segment.t0) / span)) : 1;
-    const lat = segment.fromLat + (segment.toLat - segment.fromLat) * f;
-    const lon = segment.fromLon + (segment.toLon - segment.fromLon) * f;
-    const cos = Math.cos(lat * DEG);
-    const east = (segment.toLon - segment.fromLon) * cos;
-    const north = segment.toLat - segment.fromLat;
-    const moving = Math.abs(east) + Math.abs(north) > 1e-7;
-    const courseDeg = moving ? (Math.atan2(east, north) / DEG + 360) % 360 : null;
-    return { lat, lon, f, courseDeg };
+  /** Routed tracks that reached their next leg get it. */
+  function advanceLegs(t) {
+    if (!set) return;
+    const batch = [];
+    for (const track of tracker.tracks.values())
+      if (track.seg.path && legIndex(track.seg, t) !== track.leg)
+        batch.push(iconFor(track, t));
+    if (batch.length) set.upsert(batch);
   }
 
   /**
@@ -1397,16 +1433,49 @@ export function createLibraryDotsLayer(
     return Number.isFinite(height) && height !== 0 ? height : null;
   }
 
-  /** Draw the vehicles near the eye as models moving along their glides. */
-  function tickModels() {
-    if (!enabled || !viewer || !vehicle || !glides) return;
+  /**
+   * Where the roads are loaded round: where the camera looks (the screen
+   * centre on the ground), kept within reach of the eye so the cars under
+   * it are on roads too.
+   */
+  function roadCentre(eye) {
+    const canvas = canvasOf(viewer);
+    const centre =
+      canvas &&
+      findQuery(viewer)?.pickEllipsoid?.(
+        canvas.clientWidth / 2,
+        canvas.clientHeight / 2,
+      );
+    if (!centre) return eye;
+    const look = toLonLatH(centre);
+    const d = metresBetween(eye.lat, eye.lon, look.lat, look.lon);
+    if (!(d > LIVE_ROAD_LOOK_MAX_M)) return look;
+    const k = LIVE_ROAD_LOOK_MAX_M / d;
+    return {
+      lat: eye.lat + (look.lat - eye.lat) * k,
+      lon: eye.lon + (look.lon - eye.lon) * k,
+    };
+  }
+
+  /** Every tick: roads round the view, routed legs, trails, near models. */
+  function tick() {
+    if (!enabled || !viewer || !glides) return;
     const pose = findCamera(viewer)?.pose?.();
     if (!pose?.position) return;
     const eye = toLonLatH(pose.position);
+    const t = now();
+    if (fastTicks++ % 10 === 0 && eye.height < LIVE_ROAD_EYE_MAX_M)
+      roads.ensure(roadCentre(eye));
+    advanceLegs(t);
     if (trailSet) {
       const want = eye.height > LIVE_TRAIL_MIN_EYE_M;
       if (trailSet.show !== want) trailSet.show = want;
     }
+    if (vehicle) tickModels(eye, t);
+  }
+
+  /** Draw the vehicles near the eye as models moving along their routes. */
+  function tickModels(eye, t) {
     const clear = () => {
       if (!modelsShown) return;
       modelSet?.set([]);
@@ -1414,54 +1483,53 @@ export function createLibraryDotsLayer(
       render();
     };
     if (!(eye.height < LIVE_MODEL_RANGE_M * 1.5)) return clear();
-    const t = now();
     const cos = Math.cos(eye.lat * DEG);
     const range2 = LIVE_MODEL_RANGE_M * LIVE_MODEL_RANGE_M;
     const near = [];
-    for (const [dotId, segment] of segments) {
-      const place = along(segment, t);
+    for (const track of tracker.tracks.values()) {
+      const place = placeOn(track.seg, t);
       const dx = (place.lon - eye.lon) * METRES_PER_DEG * cos;
       const dy = (place.lat - eye.lat) * METRES_PER_DEG;
       const d2 = dx * dx + dy * dy + eye.height * eye.height;
-      if (d2 < range2) near.push({ dotId, segment, place, d2 });
+      if (d2 < range2) near.push({ track, segment: track.seg, place, d2 });
     }
     if (!near.length) return clear();
     roads.ensure(eye);
     near.sort((a, b) => a.d2 - b.d2);
     if (near.length > LIVE_MODEL_MAX) near.length = LIVE_MODEL_MAX;
     // Models stand at absolute heights (the renderer clamps none): the
-    // ground at each segment's two fixes, sampled once, blended along it;
+    // ground at each segment's two ends, sampled once, blended along it;
     // the terrain under a map, so a car never lands on a building's roof.
     const kind = groundKind();
     if (modelSetKind !== kind) {
-      for (const segment of segments.values()) {
-        segment.toH = undefined;
-        segment.fromH = undefined;
+      for (const track of tracker.tracks.values()) {
+        track.seg.toH = undefined;
+        track.seg.fromH = undefined;
       }
       modelSetKind = kind;
     }
     sampleGround(near);
     modelSet ??= drawOf(viewer).models({ id: `${id}:models`, pickable: false });
     modelSet.set(
-      near.map(({ dotId, segment, place }) => {
+      near.map(({ track, segment, place }) => {
         const ground =
           segment.toH === undefined
             ? groundNow(place)
             : segment.fromH + (segment.toH - segment.fromH) * place.f;
-        // On the nearest road, facing along it the way the car goes.
+        // In the left lane of its road, facing along it the way the car goes.
         const onRoad = roads.snap(
           place.lat,
           place.lon,
-          place.courseDeg ?? segment.lastCourseDeg ?? null,
+          place.courseDeg ?? track.lastCourseDeg ?? null,
         );
         if (onRoad) {
           place.lat = onRoad.lat;
           place.lon = onRoad.lon;
         }
-        segment.lastCourseDeg =
-          onRoad?.courseDeg ?? place.courseDeg ?? segment.lastCourseDeg ?? 0;
+        track.lastCourseDeg =
+          onRoad?.courseDeg ?? place.courseDeg ?? track.lastCourseDeg ?? 0;
         return {
-          id: dotId,
+          id: track.id,
           url: vehicle.url,
           ...(vehicle.gltf ? { gltf: vehicle.gltf } : {}),
           pos: {
@@ -1474,7 +1542,7 @@ export function createLibraryDotsLayer(
           height: 'absolute',
           // Fleet models face -X: half a turn from the contract's heading 0.
           orientation: {
-            heading: (segment.lastCourseDeg + 180) * DEG,
+            heading: (track.lastCourseDeg + 180) * DEG,
             pitch: 0,
             roll: 0,
           },
@@ -1502,6 +1570,11 @@ export function createLibraryDotsLayer(
     }
   }
 
+  /** Ask for the next snapshot once it is due. */
+  function poll() {
+    if (enabled && !controller && now() >= dueAt) void load();
+  }
+
   async function load() {
     if (!enabled || !viewer || controller) return;
     const current = new AbortController();
@@ -1516,8 +1589,49 @@ export function createLibraryDotsLayer(
       for (const part of localGeojsonParts(result.features))
         if (part.kind === 'point')
           positions.push({ lon: part.coordinates[0], lat: part.coordinates[1] });
+      const t = now();
+      const snapshotAt = liveSnapshotTime(result.features);
+      const key = snapshotAt !== null ? `t${snapshotAt}` : positionsKey(positions);
+      if (key === lastKey) {
+        // Not out yet: the same snapshot again. Ask again soon, or, when the
+        // feed has lately gone longer between snapshots than its nominal
+        // gap, when the longer gap ends.
+        repeats++;
+        retries++;
+        const longer =
+          lastSnapshotAt !== null
+            ? lastSnapshotAt + skewMs + gapMs - LIVE_EARLY_MS
+            : 0;
+        dueAt =
+          longer > t + LIVE_RETRY_MS
+            ? longer
+            : t + (retries > LIVE_RETRIES_MAX ? gapMs : LIVE_RETRY_MS);
+        return;
+      }
+      retries = 0;
+      if (snapshotAt !== null) {
+        if (lastSnapshotAt !== null && snapshotAt > lastSnapshotAt)
+          gapMs = Math.min(120_000, Math.max(10_000, snapshotAt - lastSnapshotAt));
+        skewMs = Math.min(skewMs ?? Infinity, t - snapshotAt);
+        lastSnapshotAt = snapshotAt;
+        // Asked for at the feed's nominal gap (it is sometimes twice that).
+        dueAt = Math.max(
+          t + LIVE_RETRY_MS,
+          snapshotAt + skewMs + Math.min(nominalMs, gapMs) - LIVE_EARLY_MS,
+        );
+      } else {
+        dueAt = t + nominalMs;
+      }
+      lastKey = key;
+      // Moves last until just after the next snapshot is expected, at the
+      // gap the feed last kept.
+      const expected =
+        snapshotAt !== null ? snapshotAt + skewMs + gapMs : t + gapMs;
+      const arriveBy = Math.max(expected + LIVE_ARRIVE_SLACK_MS, t + gapMs / 2);
       glides = rendererOf(viewer)?.capabilities?.has?.('motionSegments') === true;
-      const dots = glides ? glidingDots(positions) : stillDots(positions);
+      const dots = glides
+        ? glidingDots(positions, snapshotAt ?? t, arriveBy)
+        : stillDots(positions);
       set ??= glides
         ? drawOf(viewer).icons({
             id: `${id}:dots`,
@@ -1537,6 +1651,7 @@ export function createLibraryDotsLayer(
         trailSet ??= drawOf(viewer).lines({ id: `${id}:trails`, pickable: false });
         trailSet.set(trails);
         holdRender(holdId);
+        fastTimer ??= every(tick, LIVE_MODEL_TICK_MS);
       }
       count = dots.length;
       truncated = result.truncated;
@@ -1546,6 +1661,7 @@ export function createLibraryDotsLayer(
     } catch (caught) {
       if (current.signal.aborted || caught?.name === 'AbortError') return;
       error = localDatasetError(caught);
+      dueAt = now() + nominalMs;
     } finally {
       if (controller === current) {
         controller = null;
@@ -1574,10 +1690,9 @@ export function createLibraryDotsLayer(
       registerDynamicCredit(viewer, libraryCredit(entry));
       if (set) set.show = true;
       stop();
-      timer = every(() => void load(), tickMs);
+      timer = every(poll, LIVE_POLL_MS);
       await ensureVehicle();
       await load();
-      if (vehicle) modelTimer = every(tickModels, LIVE_MODEL_TICK_MS);
     },
     async disable() {
       enabled = false;
@@ -1610,7 +1725,12 @@ export function createLibraryDotsLayer(
       ),
     /** QA/test view of the current load. */
     getDiagnostics() {
-      const sampled = [...segments.values()].filter((s) => s.toH !== undefined);
+      const states = { moving: 0, still: 0, new: 0, lost: 0 };
+      let sampledSegments = 0;
+      for (const track of tracker.tracks.values()) {
+        states[track.state] = (states[track.state] ?? 0) + 1;
+        if (track.seg.toH !== undefined) sampledSegments++;
+      }
       return {
         count,
         loading,
@@ -1618,8 +1738,16 @@ export function createLibraryDotsLayer(
         glides,
         models: modelsShown,
         ground: modelSetKind,
-        sampledSegments: sampled.length,
-        heightSample: sampled.slice(0, 3).map((s) => [s.fromH, s.toH]),
+        sampledSegments,
+        states,
+        last: tracker.last,
+        routed,
+        roads: roads.ready(),
+        snapshotAt: lastSnapshotAt,
+        gapMs,
+        skewMs,
+        repeats,
+        dueInMs: dueAt - now(),
       };
     },
   };
