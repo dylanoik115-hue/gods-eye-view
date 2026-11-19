@@ -32,6 +32,7 @@ import { loadCountryOutlines, outlineRings } from './outlines.js';
 import { NO_IMAGERY_HOST, resolveImageryHost } from '../maps/imageryHost.js';
 import { msg, t } from '../i18n/index.js';
 import { libraryLayerId } from './manifest.js';
+import { createRoadSnapper } from './roadSnap.js';
 import { coverageExtent, featureExtent } from './extent.js';
 import { RELIEF_CLASSES, metresPerPixel, terrariumToRelief } from './relief.js';
 
@@ -1098,15 +1099,7 @@ export function matchLiveDots(previous, next, maxM = LIVE_DOT_MATCH_M) {
 const LIVE_MODEL_RANGE_M = 900;
 /** Smallest a vehicle model is drawn on screen, CSS px. */
 const LIVE_MODEL_MIN_PX = 36;
-/** A car this near a road is put on it, facing along it. */
-const ROAD_SNAP_M = 35;
-/** Roads are loaded this far round the eye, again once it moves this far. */
-const ROAD_AREA_M = 1500;
-const ROAD_REFETCH_M = 600;
-/** Road index cell, degrees (~55 m). */
-const ROAD_CELL_DEG = 0.0005;
-/** Off a two-way road's centre line into its left lane (Singapore keeps left). */
-const ROAD_LANE_OFFSET_M = 1.8;
+
 /** Models drawn at most, nearest first. */
 const LIVE_MODEL_MAX = 200;
 /** How often near models move along their glide, ms (models have no clock). */
@@ -1171,10 +1164,8 @@ export function createLibraryDotsLayer(
   let vehicle;
   let modelSet = null;
   let modelSetKind = null;
-  /** Road segments by index cell; where they were loaded round, and a load. */
-  let roadCells = null;
-  let roadsAround = null;
-  let roadsLoading = null;
+  /** The roads near the eye, to put vehicle models on. */
+  const roads = createRoadSnapper({ loadRoads, isActive: () => enabled });
   let modelTimer = null;
   let modelsShown = false;
   const modelTint = cssColor(entry.display.modelColor || cssFill) ?? color;
@@ -1209,8 +1200,7 @@ export function createLibraryDotsLayer(
     modelSet = null;
     modelSetKind = null;
     modelsShown = false;
-    roadCells = null;
-    roadsAround = null;
+    roads.clear();
     releaseRender(holdId);
   }
 
@@ -1361,128 +1351,6 @@ export function createLibraryDotsLayer(
     return Number.isFinite(height) && height !== 0 ? height : null;
   }
 
-  const cellKey = (lat, lon) =>
-    `${Math.floor(lat / ROAD_CELL_DEG)},${Math.floor(lon / ROAD_CELL_DEG)}`;
-
-  /** Index roads' segments by the cells their ends and middle fall in. */
-  function indexRoads(roads) {
-    const cells = new Map();
-    const put = (key, segment) => {
-      let list = cells.get(key);
-      if (!list) cells.set(key, (list = []));
-      if (list.at(-1) !== segment) list.push(segment);
-    };
-    for (const road of roads) {
-      const points = road?.coordinates;
-      if (!Array.isArray(points)) continue;
-      for (let i = 1; i < points.length; i++) {
-        const [lon0, lat0] = points[i - 1];
-        const [lon1, lat1] = points[i];
-        const segment = { lat0, lon0, lat1, lon1, oneway: road.oneway === 1 };
-        const steps = Math.max(
-          1,
-          Math.ceil(
-            Math.max(Math.abs(lat1 - lat0), Math.abs(lon1 - lon0)) /
-              ROAD_CELL_DEG,
-          ),
-        );
-        for (let k = 0; k <= steps; k++)
-          put(
-            cellKey(lat0 + ((lat1 - lat0) * k) / steps, lon0 + ((lon1 - lon0) * k) / steps),
-            segment,
-          );
-      }
-    }
-    return cells;
-  }
-
-  /** Load roads round the eye when it has moved far from the last load. */
-  function ensureRoads(eye) {
-    if (!loadRoads || roadsLoading) return;
-    if (roadsAround) {
-      const dx = (eye.lon - roadsAround.lon) * METRES_PER_DEG * Math.cos(eye.lat * DEG);
-      const dy = (eye.lat - roadsAround.lat) * METRES_PER_DEG;
-      if (Math.hypot(dx, dy) < ROAD_REFETCH_M) return;
-    }
-    const half = ROAD_AREA_M / METRES_PER_DEG;
-    const halfLon = half / Math.max(0.2, Math.cos(eye.lat * DEG));
-    const around = { lat: eye.lat, lon: eye.lon };
-    roadsLoading = Promise.resolve(
-      loadRoads({
-        west: eye.lon - halfLon,
-        south: eye.lat - half,
-        east: eye.lon + halfLon,
-        north: eye.lat + half,
-      }),
-    )
-      .then((roads) => {
-        if (!enabled) return;
-        roadCells = indexRoads(roads || []);
-        roadsAround = around;
-      })
-      .catch(() => {
-        // Tried again once the eye moves on.
-        roadsAround = around;
-      })
-      .finally(() => {
-        roadsLoading = null;
-      });
-  }
-
-  const turn = (deg) => ((deg % 360) + 360) % 360;
-  const apart = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-
-  /**
-   * The nearest road point to a car, with the road's course: along the way
-   * the car is going (`courseDeg`), or a one-way road's own way; in the
-   * left lane of a two-way road. Null off the roads loaded.
-   */
-  function snapToRoad(lat, lon, courseDeg) {
-    if (!roadCells) return null;
-    const row = Math.floor(lat / ROAD_CELL_DEG);
-    const col = Math.floor(lon / ROAD_CELL_DEG);
-    const cos = Math.cos(lat * DEG);
-    let best = null;
-    for (let dr = -1; dr <= 1; dr++)
-      for (let dc = -1; dc <= 1; dc++) {
-        const list = roadCells.get(`${row + dr},${col + dc}`);
-        if (!list) continue;
-        for (const segment of list) {
-          // Local metres, the car at the origin.
-          const ax = (segment.lon0 - lon) * METRES_PER_DEG * cos;
-          const ay = (segment.lat0 - lat) * METRES_PER_DEG;
-          const bx = (segment.lon1 - lon) * METRES_PER_DEG * cos;
-          const by = (segment.lat1 - lat) * METRES_PER_DEG;
-          const vx = bx - ax;
-          const vy = by - ay;
-          const length2 = vx * vx + vy * vy;
-          if (!(length2 > 0)) continue;
-          const t = Math.min(1, Math.max(0, -(ax * vx + ay * vy) / length2));
-          const px = ax + vx * t;
-          const py = ay + vy * t;
-          const d = Math.hypot(px, py);
-          if (d <= ROAD_SNAP_M && (!best || d < best.d))
-            best = { d, px, py, vx, vy, oneway: segment.oneway };
-        }
-      }
-    if (!best) return null;
-    let roadDeg = turn(Math.atan2(best.vx, best.vy) / DEG);
-    if (!best.oneway && courseDeg !== null && courseDeg !== undefined && apart(roadDeg, courseDeg) > 90)
-      roadDeg = turn(roadDeg + 180);
-    let { px, py } = best;
-    if (!best.oneway) {
-      // The left of the way it faces: east -cos, north +sin of its course.
-      const h = roadDeg * DEG;
-      px += -Math.cos(h) * ROAD_LANE_OFFSET_M;
-      py += Math.sin(h) * ROAD_LANE_OFFSET_M;
-    }
-    return {
-      lat: lat + py / METRES_PER_DEG,
-      lon: lon + px / (METRES_PER_DEG * cos),
-      courseDeg: roadDeg,
-    };
-  }
-
   /** Draw the vehicles near the eye as models moving along their glides. */
   function tickModels() {
     if (!enabled || !viewer || !vehicle || !glides) return;
@@ -1508,7 +1376,7 @@ export function createLibraryDotsLayer(
       if (d2 < range2) near.push({ dotId, segment, place, d2 });
     }
     if (!near.length) return clear();
-    ensureRoads(eye);
+    roads.ensure(eye);
     near.sort((a, b) => a.d2 - b.d2);
     if (near.length > LIVE_MODEL_MAX) near.length = LIVE_MODEL_MAX;
     // Models stand at absolute heights (the renderer clamps none): the
@@ -1531,7 +1399,7 @@ export function createLibraryDotsLayer(
             ? groundNow(place)
             : segment.fromH + (segment.toH - segment.fromH) * place.f;
         // On the nearest road, facing along it the way the car goes.
-        const onRoad = snapToRoad(
+        const onRoad = roads.snap(
           place.lat,
           place.lon,
           place.courseDeg ?? segment.lastCourseDeg ?? null,

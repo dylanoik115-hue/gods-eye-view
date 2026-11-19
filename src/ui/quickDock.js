@@ -34,6 +34,12 @@ export const QUICK_DOCK_TOGGLES = Object.freeze([
     icon: 'local_taxi',
   }),
   Object.freeze({
+    id: 'buses',
+    layerId: 'lib-sg-buses',
+    label: msg('Buses'),
+    icon: 'directions_bus',
+  }),
+  Object.freeze({
     id: 'traffic',
     layerId: 'traffic',
     label: msg('Traffic'),

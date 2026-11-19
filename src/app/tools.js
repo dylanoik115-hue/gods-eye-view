@@ -26,6 +26,7 @@ import { useDataLibraryStore } from '../ui/stores/dataLibrary.js';
 import { createQuickDock } from '../ui/quickDock.js';
 import { fleetModelSpec, loadFleetModelSet } from '../data/fleetModels.js';
 import { createOpenFreeMapSource } from '../sources/openFreeMap.js';
+import { createSgBusLayer } from '../library/sgBus.js';
 import { useQuickDockStore } from '../ui/stores/quickDock.js';
 import { findCamera } from '../render/rendererOf.js';
 import { localGeoJsonServices } from './localGeojsonServices.js';
@@ -237,6 +238,34 @@ export function createApplicationTools({
       if (window.__gevDataLibrary === libraryHandle)
         delete window.__gevDataLibrary;
     });
+  }
+  // Singapore's live buses (server-held LTA DataMall key): a runtime layer
+  // beside the Data Library's, switched from the Quick Dock or the panel.
+  const vehicleModel = async (name) => {
+    const set = await loadFleetModelSet({
+      resolveAsset: (url) =>
+        `${import.meta.env?.BASE_URL || '/'}${url.replace(/^\//, '')}`,
+    });
+    const gltf = set.bytes.get(name);
+    if (!set.catalog[name] || !gltf) return null;
+    const spec = fleetModelSpec(set, name, set.catalog[name].length);
+    return { url: spec.url, gltf, scale: spec.scale, clearanceM: spec.clearanceM };
+  };
+  if (dataManager.registrationsFinalized && !dataManager.layers.has('lib-sg-buses')) {
+    dataManager.registerLibraryLayer(
+      createSgBusLayer({
+        requestRender: governorRequestRender,
+        holdRender: (ownerId) => holdContinuousRender(ownerId),
+        releaseRender: (ownerId) => releaseContinuousRender(ownerId),
+        loadVehicleModel: vehicleModel,
+        loadRoads: async (box, { signal } = {}) => {
+          const { tiles } = await (roadTiles ??= createOpenFreeMapSource({
+            selectDecoded: ({ roads }) => ({ roads }),
+          })).fetchBounds(box, { zoom: 14, signal });
+          return tiles.flatMap((tile) => tile.roads ?? []);
+        },
+      }),
+    );
   }
   // Quick Dock: one-tap toggles, Singapore place jumps and Simple/Pro. It
   // only calls what the panels, HUD and camera already offer.

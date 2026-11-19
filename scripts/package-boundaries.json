@@ -535,6 +535,7 @@
     "exports": ["./server/providers/gbfs"],
     "modules": [
       "server/providers/gbfs.js",
+      "server/providers/sgbus.js",
       "server/providers/common/http.js",
       "server/providers/common/rate-limit.js",
       "src/sources/rateLimit.js",
@@ -5304,6 +5305,8 @@
       "src/library/catalog.js",
       "src/library/source.js",
       "src/library/layers.js",
+      "src/library/sgBus.js",
+      "src/library/roadSnap.js",
       "src/library/controller.js",
       "src/library/extent.js",
       "src/library/camera.js",
