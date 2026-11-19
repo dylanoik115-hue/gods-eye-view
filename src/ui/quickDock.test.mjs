@@ -190,3 +190,44 @@ test('Pro leaves detection off when it was off before Simple', () => {
   ctx.dock.controls.setMode('pro');
   assert.equal(ctx.detection.on, false);
 });
+
+test('the map switch offers the looks this build has and follows the active stack', async () => {
+  let active = 'esri-imagery';
+  const listeners = new Set();
+  const asked = [];
+  const mapStacks = {
+    getActiveId: () => active,
+    isStackAvailable: (id) => id !== 'photoreal',
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const views = [];
+  const dock = createQuickDock({
+    dataManager: fakeDataManager(['cctv']),
+    flyTo: () => true,
+    setHudLayout: () => {},
+    mapStacks,
+    setMapStack: async (id) => {
+      asked.push(id);
+      active = id;
+      listeners.forEach((listener) => listener());
+    },
+    publish: (view) => views.push(view),
+    storage: memoryStorage({ 'gev.quickDock.mode': 'pro' }),
+  });
+  assert.deepEqual(
+    views.at(-1).maps.map((look) => look.id),
+    ['models', 'flat'],
+    'no photoreal without its tiles',
+  );
+  assert.equal(views.at(-1).map, 'flat');
+  assert.equal(dock.controls.setMap('models'), true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(asked, ['osm-3d']);
+  assert.equal(views.at(-1).map, 'models');
+  assert.equal(dock.controls.setMap('photo'), false, 'unavailable look');
+  dock.destroy();
+  assert.equal(listeners.size, 0);
+});

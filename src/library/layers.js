@@ -1012,12 +1012,20 @@ export function createLibraryViewLayer(
 
 /** Pixel size of a live dot; the outline adds a pixel round it. */
 const LIVE_DOT_PX = 5;
+/**
+ * Live dots stand at this height above the ellipsoid, drawn over everything,
+ * rather than clamped to the ground: clamping thousands of points to
+ * photoreal 3D tiles re-samples every one of them as tiles load, which on a
+ * city's taxis cost ~10 ms a frame and froze pans for up to 650 ms (measured
+ * on an Apple M4). About street level for a low-lying city.
+ */
+const LIVE_DOT_HEIGHT_M = 25;
 /** Past `cacheSeconds`, so each tick finds the cached copy expired. */
 const LIVE_DOT_TICK_SLACK_MS = 2000;
 
 /**
  * A dense live dataset drawn as dots (`display.dots`): every point a small
- * dot on the ground, in one draw-port set, loaded whole on enable and again
+ * dot at street height, drawn over the scene, in one draw-port set, loaded whole on enable and again
  * every `cacheSeconds` while on. No pins, stems or labels: a city's taxis are
  * thousands of unnamed positions, and the GeoJSON layer's per-record pins and
  * stems draw a few hundred of them at a time and walk them on every camera
@@ -1087,14 +1095,24 @@ export function createLibraryDotsLayer(
         if (part.kind === 'point')
           dots.push({
             id: part.id,
-            pos: { lon: part.coordinates[0], lat: part.coordinates[1] },
-            height: 'clampGround',
+            pos: {
+              lon: part.coordinates[0],
+              lat: part.coordinates[1],
+              height: LIVE_DOT_HEIGHT_M,
+            },
+            height: 'absolute',
+            disableDepthTest: Infinity,
             pixelSize: LIVE_DOT_PX,
             color,
             outlineColor: [0, 0, 0, 0.6],
             outlineWidth: 1,
           });
-      set ??= drawOf(viewer).points({ id: `${id}:dots`, pickable: false });
+      set ??= drawOf(viewer).points({
+        id: `${id}:dots`,
+        pickable: false,
+        // Drawn over everything, so the far side of the globe is culled.
+        horizonCull: true,
+      });
       set.set(dots);
       count = dots.length;
       truncated = result.truncated;

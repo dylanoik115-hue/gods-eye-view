@@ -12,6 +12,7 @@
 import * as Cesium from 'cesium';
 import { provideMapEngine } from '../../maps/engine.js';
 import { loadPhotorealisticTileset } from './google3d.js';
+import { createOsmBuildingsTileset } from './osmBuildings.js';
 import { viewerBehind } from './viewers.js';
 import {
   createEsriImagery,
@@ -92,6 +93,12 @@ export const cesiumMapEngine = Object.freeze({
    */
   loadPhotoreal: (host, credentials) =>
     loadPhotorealisticTileset(Cesium, credentials),
+  /**
+   * Cesium OSM Buildings as plain models (`osmBuildings.js`), for a globe
+   * stack that draws them over its imagery; the tileset is not yet drawn.
+   * @param {string} accessToken Cesium ion token.
+   */
+  loadBuildings: (accessToken) => createOsmBuildingsTileset(accessToken),
 });
 
 provideMapEngine(cesiumMapEngine);

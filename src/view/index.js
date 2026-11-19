@@ -38,6 +38,9 @@ export const VIEW_MAPS = Object.freeze([
   'bing-labels',
   'esri-imagery',
   'osm',
+  'osm-3d',
+  'google-satellite',
+  'google-roadmap',
 ]);
 
 /**

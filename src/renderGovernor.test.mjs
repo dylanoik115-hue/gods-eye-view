@@ -311,3 +311,17 @@ test('a frame cap bounds both the held and the idle rate, and lifts', () => {
   setContinuousFrameCap(-5);
   assert.equal(getContinuousFrameCap(), 0, 'nonsense is no cap');
 });
+
+test('the frame cap lifts while the camera moves, so drags stay smooth', () => {
+  const { viewer, scene } = makeViewer();
+  installRenderGovernor(framePortFor(viewer.scene));
+  setContinuousFrameCap(30);
+  holdContinuousRender('flights');
+  assert.equal(scene.targetFps, 30);
+  holdContinuousRender('camera');
+  assert.equal(scene.targetFps, 0, 'moving: the display rate');
+  releaseContinuousRender('camera');
+  assert.equal(scene.targetFps, 30, 'settled: capped again');
+  releaseContinuousRender('flights');
+  assert.equal(scene.targetFps, 30, 'idle: the cap');
+});

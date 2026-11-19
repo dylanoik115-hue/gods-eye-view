@@ -1393,3 +1393,58 @@ test('a hung imagery attempt that lands after its deadline is released, never ca
   await settle();
   assert.equal(good.destroyed, true);
 });
+
+test('a stack with an overlay draws it over its globe; other stacks hide it', async () => {
+  let loads = 0;
+  const buildings = {
+    show: true,
+    isDestroyed: () => false,
+    destroy() {},
+  };
+  const imagery = (id) => async () => ({ id, errorEvent: event() });
+  const terrain = {
+    id: 'flat',
+    create: async () => ({ provider: { id: 'terrain' } }),
+  };
+  const registry = {
+    defaultId: 'models',
+    sources: [
+      {
+        descriptor: descriptor('models'),
+        imagery: imagery('roadmap'),
+        terrain,
+        overlay: {
+          id: 'osm-buildings',
+          create: async () => {
+            loads++;
+            return buildings;
+          },
+        },
+      },
+      { descriptor: descriptor('flat'), imagery: imagery('esri'), terrain },
+    ],
+  };
+  const env = fixture(registry);
+  await env.controller.setStack('models');
+  assert.ok(env.primitives.includes(buildings), 'added to the scene');
+  assert.equal(buildings.show, true);
+  assert.equal(env.viewer.scene.globe.show, true, 'the map stays under it');
+  await env.controller.setStack('flat');
+  assert.equal(buildings.show, false, 'another stack hides it');
+  await env.controller.setStack('models');
+  assert.equal(buildings.show, true);
+  assert.equal(loads, 1, 'loaded once');
+  env.controller.destroy();
+});
+
+test('the 3D OSM stack carries Cesium OSM Buildings only with an ion token', () => {
+  const keyless = createDefaultMapSources({});
+  const keyed = createDefaultMapSources({ cesiumToken: 'token' });
+  const stack = (registry, id) =>
+    registry.sources.find((source) => source.descriptor.id === id);
+  assert.equal(stack(keyless, 'osm-3d').available, false);
+  assert.equal(stack(keyless, 'osm-3d').overlay, undefined);
+  assert.equal(stack(keyed, 'osm-3d').available, true);
+  assert.equal(stack(keyed, 'osm-3d').overlay.id, 'osm-buildings');
+  assert.equal(stack(keyed, 'google-roadmap').overlay, undefined);
+});

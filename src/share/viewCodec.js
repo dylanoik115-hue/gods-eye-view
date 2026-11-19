@@ -113,6 +113,10 @@ export const SHARE_VIEW_ENUMS = Object.freeze({
     'bing-labels',
     'esri-imagery',
     'osm',
+    // Appended, never reordered: an index is what a link holds.
+    'osm-3d',
+    'google-satellite',
+    'google-roadmap',
   ]),
   // Removed layouts keep their index so old links decode: Operator opens in
   // Tactical. Cyber means Tactical with the Sonar style on; the app still

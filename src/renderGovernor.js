@@ -66,9 +66,17 @@ let _frameCap = 0;
 
 function applyRate(held) {
   const rate = held ? 0 : IDLE_FRAME_RATE;
+  // The cap never applies while the camera moves: a drag or a flight draws
+  // at the display's rate, so moving the map stays smooth.
+  const capped = _frameCap > 0 && !_holds.has('camera');
   _frame?.setTargetFps(
-    _frameCap > 0 ? (rate > 0 ? Math.min(rate, _frameCap) : _frameCap) : rate,
+    capped ? (rate > 0 ? Math.min(rate, _frameCap) : _frameCap) : rate,
   );
+}
+
+/** Whether the loop is held now (by this governor or the renderer). */
+function frameHeld() {
+  return (_frame?.diagnostics?.().holds?.length ?? 0) > 0;
 }
 
 /**
@@ -81,7 +89,7 @@ export function setContinuousFrameCap(fps) {
   const next = Number.isFinite(fps) && fps > 0 ? Math.floor(fps) : 0;
   if (next === _frameCap) return;
   _frameCap = next;
-  applyRate((_frame?.diagnostics?.().holds?.length ?? 0) > 0);
+  applyRate(frameHeld());
 }
 
 /** The current cap; 0 when there is none. */
@@ -238,6 +246,7 @@ export function holdContinuousRender(ownerId) {
   if (!ownerId) return;
   if (!_holds.has(ownerId)) _holds.set(ownerId, null);
   holdOnFrame(ownerId);
+  if (ownerId === 'camera' && _frameCap > 0) applyRate(true);
 }
 
 /**
@@ -252,6 +261,7 @@ export function releaseContinuousRender(ownerId) {
   const release = _holds.get(ownerId);
   _holds.delete(ownerId);
   release?.();
+  if (ownerId === 'camera' && _frameCap > 0) applyRate(frameHeld());
 }
 
 /**

@@ -70,7 +70,9 @@ test('every point is one small unpickable dot in a single set', async (t) => {
   assert.equal(set.spec.pickable, false);
   assert.equal(set.items.size, 4000, 'all of them, not a LOD budget');
   const dot = set.items.values().next().value;
-  assert.equal(dot.height, 'clampGround');
+  assert.equal(dot.height, 'absolute', 'never clamped: no per-tile re-sampling');
+  assert.equal(dot.disableDepthTest, Infinity);
+  assert.equal(set.spec.horizonCull, true);
   assert.ok(dot.pixelSize <= 6);
   assert.equal(h.layer.getStats().count, 4000);
   assert.ok(h.renders.length > 0, 'asks for a frame after drawing');

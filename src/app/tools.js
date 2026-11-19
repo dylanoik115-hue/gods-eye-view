@@ -233,6 +233,8 @@ export function createApplicationTools({
         return true;
       }) !== false,
     setHudLayout: (layout) => styleManager.setHudLayout(layout),
+    mapStacks: mapStackController ?? null,
+    setMapStack: (stackId) => styleManager._setMapStack(stackId),
     setFrameCap: (fps) => setContinuousFrameCap(fps),
     isDetectionOn: () =>
       String(styleManager.getDetectionState?.()?.detectionMode ?? 'OFF') !==

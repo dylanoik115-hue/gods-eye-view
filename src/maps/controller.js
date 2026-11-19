@@ -376,7 +376,37 @@ export class MapSourceController {
       this._terrainMode = terrain.id;
     }
     if (resolution.fallbackFor || this._terrainFallback) this._scheduleRetry();
+    await this._showOverlay(source, gen);
     return resolution;
+  }
+
+  /**
+   * A globe stack's overlay tileset (its `overlay`: 3D buildings over the
+   * imagery), loaded once and shown while the stack is; every other stack's
+   * activation hides it again. One that fails to load leaves the stack as it
+   * is, without its overlay, and is tried again the next time.
+   */
+  async _showOverlay(source, gen) {
+    const overlay = source?.overlay;
+    if (typeof overlay?.create !== 'function') return;
+    let tileset;
+    try {
+      tileset = await this._cached(this._tilesets, `overlay:${overlay.id}`, () =>
+        overlay.create({ signal: this._abort.signal }),
+      );
+    } catch (error) {
+      if (gen === this._switchGen)
+        console.warn(`[MapSource] ${overlay.id} unavailable:`, error);
+      return;
+    }
+    if (!tileset || gen !== this._switchGen) return;
+    if (!this._ownedTilesets.has(tileset)) {
+      this._engine.showTileset(tileset, false);
+      this._engine.addTileset(this.viewer, tileset);
+      this._ownedTilesets.add(tileset);
+    }
+    this._showTileset(tileset);
+    this._engine.requestRender?.(this.viewer);
   }
 
   _applyTerrain(result) {

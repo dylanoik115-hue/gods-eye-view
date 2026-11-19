@@ -6,8 +6,8 @@
  * only puts them one tap away.
  *
  * Simple is also the light mode: it caps the frame rate (SIMPLE_FRAME_CAP)
- * and switches the detection overlay off, the two costs a laptop feels most
- * while layers animate. Pro lifts the cap and turns detection back on if it
+ * while the map is not being moved and switches the detection overlay off.
+ * Picture quality (resolution, tile and terrain detail) is never lowered. Pro lifts the cap and turns detection back on if it
  * was on.
  *
  * Framework-free: it takes the operations it needs and a `publish` callback,
@@ -76,9 +76,19 @@ export const QUICK_DOCK_PLACES = Object.freeze([
   Object.freeze({ id: 'changi', label: 'Changi', lat: 1.3644, lon: 103.9915, rangeM: 7_000, pitchDeg: -40 }),
 ]);
 
+/**
+ * Map looks, one tap each: Google's photoreal 3D city, plain 3D building
+ * models on a street map, or flat satellite imagery. Each is a map stack.
+ */
+export const QUICK_DOCK_MAPS = Object.freeze([
+  Object.freeze({ id: 'photo', stack: 'photoreal', label: msg('Photo') }),
+  Object.freeze({ id: 'models', stack: 'osm-3d', label: msg('Models') }),
+  Object.freeze({ id: 'flat', stack: 'esri-imagery', label: msg('Flat') }),
+]);
+
 export const QUICK_DOCK_MODES = Object.freeze(['simple', 'pro']);
 /** Frames a second Simple mode draws at most. */
-export const SIMPLE_FRAME_CAP = 30;
+export const SIMPLE_FRAME_CAP = 60;
 const MODE_STORAGE_KEY = 'gev.quickDock.mode';
 const METRES_PER_DEGREE_LAT = 111_320;
 
@@ -129,6 +139,8 @@ function writeStoredMode(storage, mode) {
  * @param {(fps: number) => void} [options.setFrameCap] 0 lifts the cap.
  * @param {() => boolean} [options.isDetectionOn]
  * @param {(on: boolean) => unknown} [options.setDetectionEnabled]
+ * @param {{ getActiveId(): string|null, isStackAvailable(id: string): boolean, subscribe?(listener: Function): Function } | null} [options.mapStacks]
+ * @param {(stackId: string) => unknown} [options.setMapStack]
  * @param {(mode: 'simple'|'pro') => void} [options.applyModeClass]
  *   Reflect the mode on the page (a body class), for the chrome Simple hides.
  * @param {(view: object) => void} options.publish
@@ -141,6 +153,8 @@ export function createQuickDock({
   flyTo,
   setHudLayout,
   applyModeClass = () => {},
+  mapStacks = null,
+  setMapStack = () => {},
   setFrameCap = () => {},
   isDetectionOn = () => false,
   setDetectionEnabled = () => {},
@@ -183,7 +197,27 @@ export function createQuickDock({
       places: Object.freeze(
         QUICK_DOCK_PLACES.map(({ id, label }) => Object.freeze({ id, label })),
       ),
+      maps: Object.freeze(
+        QUICK_DOCK_MAPS.filter(
+          (look) => mapStacks?.isStackAvailable?.(look.stack) === true,
+        ).map(({ id, label }) => Object.freeze({ id, label })),
+      ),
+      // The look the active stack is, else null (another stack is on).
+      map:
+        QUICK_DOCK_MAPS.find(
+          (look) => look.stack === mapStacks?.getActiveId?.(),
+        )?.id ?? null,
     });
+  }
+
+  function setMap(id) {
+    const look = QUICK_DOCK_MAPS.find((item) => item.id === id);
+    if (destroyed || !look || !mapStacks?.isStackAvailable?.(look.stack))
+      return false;
+    Promise.resolve(setMapStack(look.stack))
+      .catch(onError)
+      .finally(paint);
+    return true;
   }
 
   function paint() {
@@ -250,6 +284,7 @@ export function createQuickDock({
   const unsubscribers = [
     dataManager.subscribe?.(paint),
     dataLibrary?.subscribe?.(paint),
+    mapStacks?.subscribe?.(paint),
   ].filter((stop) => typeof stop === 'function');
 
   // Simple applies on load; Pro is the app's own look and leaves the HUD
@@ -258,7 +293,7 @@ export function createQuickDock({
   paint();
 
   return {
-    controls: Object.freeze({ toggle, goTo, setMode }),
+    controls: Object.freeze({ toggle, goTo, setMode, setMap }),
     /** The view as it stands (tests). */
     view,
     destroy() {

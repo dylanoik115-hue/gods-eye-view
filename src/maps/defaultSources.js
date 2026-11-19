@@ -58,10 +58,19 @@ export function createDefaultMapSources({
           : descriptor.id === 'osm'
             ? () => engineOf().imagery.osm()
             : () => engineOf().imagery.esri();
+      // Drawn over the globe while the stack shows: plain 3D buildings.
+      const overlay =
+        descriptor.buildings && hasIon
+          ? {
+              id: 'osm-buildings',
+              create: () => engineOf().loadBuildings?.(ionToken) ?? null,
+            }
+          : null;
       return {
         ...common,
         imagery,
         terrain,
+        ...(overlay ? { overlay } : {}),
         ...(descriptor.id === 'esri-imagery'
           ? {
               credit: ESRI_ATTRIBUTION_HTML,

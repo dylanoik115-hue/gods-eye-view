@@ -11,6 +11,9 @@ import UiSegmented from '../../kit/UiSegmented.vue';
 const quickDock = useQuickDockStore();
 const { dock } = storeToRefs(quickDock);
 const { act } = quickDock;
+const mapOptions = computed(() =>
+  (dock.value?.maps ?? []).map((look) => ({ value: look.id, label: t(look.label) })),
+);
 const modeOptions = computed(() => [
   { value: 'simple', label: t('Simple') },
   { value: 'pro', label: t('Pro') },
@@ -47,6 +50,16 @@ const modeOptions = computed(() => [
   </div>
 </nav>
 <div v-if="dock" id="gev-mode-switch" :data-mode="dock.mode">
+  <UiSegmented
+    v-if="mapOptions.length > 1"
+    class="quick-dock-mode quick-dock-map"
+    item-class="quick-dock-mode-btn"
+    keyboard="none"
+    :label="t('Map style')"
+    :options="mapOptions"
+    :model-value="dock.map ?? undefined"
+    @update:model-value="act('setMap', $event)"
+  />
   <UiSegmented
     class="quick-dock-mode"
     item-class="quick-dock-mode-btn"
