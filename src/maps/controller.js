@@ -392,7 +392,7 @@ export class MapSourceController {
     let tileset;
     try {
       tileset = await this._cached(this._tilesets, `overlay:${overlay.id}`, () =>
-        overlay.create({ signal: this._abort.signal }),
+        overlay.create({ signal: this._abort.signal, host: this.viewer }),
       );
     } catch (error) {
       if (gen === this._switchGen)

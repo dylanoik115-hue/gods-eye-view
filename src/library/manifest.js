@@ -201,6 +201,8 @@ const DISPLAY_KEYS = new Set([
   'color',
   'label',
   'dots',
+  'model',
+  'modelColor',
   'fields',
   'rank',
   'colorBy',
@@ -501,6 +503,13 @@ function checkDisplay(entry, errors) {
     errors.push('display.label must be a property name');
   if (display.dots !== undefined && typeof display.dots !== 'boolean')
     errors.push('display.dots must be a boolean');
+  if (
+    display.model !== undefined &&
+    (display.dots !== true || !/^[a-z][a-z0-9_]{0,40}$/.test(display.model))
+  )
+    errors.push('display.model must name a fleet model, with display.dots');
+  if (display.modelColor !== undefined && !COLOR_PATTERN.test(display.modelColor))
+    errors.push('display.modelColor must be #rrggbb');
   if (
     display.fields !== undefined &&
     (!Array.isArray(display.fields) ||

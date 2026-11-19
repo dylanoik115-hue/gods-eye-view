@@ -25,6 +25,8 @@ const ESRI_MAX_LEVEL = 23;
 const ESRI_MISSING_TILE =
   'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/23/0/0';
 const OSM_MAX_LEVEL = 19;
+/** Google's 2D map tiles' deepest level. */
+const GOOGLE_2D_MAX_LEVEL = 22;
 const OSM_TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_CREDIT = '© OpenStreetMap contributors';
 /** Cesium ion's world imagery assets (`MAP_STACKS`' `style`). */
@@ -209,6 +211,19 @@ async function loadPhotoreal(
   }
 }
 
+/** Show or hide an overlay handle (`loadBuildings`) through its globe. */
+function applyOverlay(handle, shown) {
+  handle.shown = shown;
+  handle.globe
+    .setOverlay(
+      shown ? { kind: handle.overlay, ...(handle.token ? { token: handle.token } : {}) } : null,
+    )
+    ?.catch?.((error) => {
+      handle.shown = false;
+      console.warn('[MapStack] 3D buildings unavailable:', error);
+    });
+}
+
 export const globeMapEngine = Object.freeze({
   imagery: Object.freeze({
     osm: () =>
@@ -232,6 +247,23 @@ export const globeMapEngine = Object.freeze({
       const token = String(accessToken || '').trim();
       if (!token) throw new Error('Ion imagery requires an explicit token');
       const endpoint = await ionEndpoint(style, token, signal);
+      // Google's 2D maps through ion's proxy: plain web-mercator tiles with
+      // the session and key ion issued in their query.
+      if (
+        endpoint?.type === 'IMAGERY' &&
+        endpoint.externalType === 'GOOGLE_2D_MAPS' &&
+        typeof endpoint.options?.url === 'string'
+      ) {
+        const { url, session, key } = endpoint.options;
+        const base = url.replace(/\/+$/, '');
+        return Object.freeze({
+          kind: 'xyz',
+          url: `${base}/v1/2dtiles/{z}/{x}/{y}?session=${encodeURIComponent(session)}&key=${encodeURIComponent(key)}`,
+          tiling: 'webMercator',
+          maxLevel: GOOGLE_2D_MAX_LEVEL,
+          credit: credit('Google'),
+        });
+      }
       if (endpoint?.type !== 'IMAGERY' || endpoint.externalType !== 'BING')
         throw new Error(
           'Ion world imagery did not return a Bing imagery endpoint',
@@ -286,11 +318,27 @@ export const globeMapEngine = Object.freeze({
   },
   addTileset() {},
   removeTileset(host, handle) {
-    if (handle) applyPhotoreal(handle, false);
+    if (handle?.overlay) applyOverlay(handle, false);
+    else if (handle) applyPhotoreal(handle, false);
   },
   tilesetShown: (handle) => handle?.shown === true,
   showTileset(handle, shown) {
-    if (handle) applyPhotoreal(handle, shown);
+    if (handle?.overlay) applyOverlay(handle, shown);
+    else if (handle) applyPhotoreal(handle, shown);
+  },
+  /**
+   * Plain 3D buildings over `host`'s globe, as a handle the map stack shows
+   * and hides like a tileset; null where the globe port draws no overlay.
+   */
+  loadBuildings(accessToken, host) {
+    const globe = findGlobe(host);
+    if (typeof globe?.setOverlay !== 'function') return null;
+    return {
+      overlay: 'osmBuildings',
+      token: String(accessToken || '').trim() || undefined,
+      globe,
+      shown: false,
+    };
   },
   /**
    * Settles once `handle`'s last switch has: rejects when showing it failed

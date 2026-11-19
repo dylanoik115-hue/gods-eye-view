@@ -63,7 +63,8 @@ export function createDefaultMapSources({
         descriptor.buildings && hasIon
           ? {
               id: 'osm-buildings',
-              create: () => engineOf().loadBuildings?.(ionToken) ?? null,
+              create: ({ host } = {}) =>
+                engineOf().loadBuildings?.(ionToken, host) ?? null,
             }
           : null;
       return {

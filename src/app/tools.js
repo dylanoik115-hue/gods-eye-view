@@ -24,6 +24,8 @@ import { flyToLibraryExtent } from '../library/camera.js';
 import { createLibraryBrowser } from '../ui/libraryBrowser.js';
 import { useDataLibraryStore } from '../ui/stores/dataLibrary.js';
 import { createQuickDock } from '../ui/quickDock.js';
+import { fleetModelSpec, loadFleetModelSet } from '../data/fleetModels.js';
+import { createOpenFreeMapSource } from '../sources/openFreeMap.js';
 import { useQuickDockStore } from '../ui/stores/quickDock.js';
 import { findCamera } from '../render/rendererOf.js';
 import { localGeoJsonServices } from './localGeojsonServices.js';
@@ -161,6 +163,7 @@ export function createApplicationTools({
   });
   defer(() => geoFileImport?.destroy());
   let quickDockLibrary = null;
+  let roadTiles = null;
   if (library !== false) {
     // DATA ▸ Library: entries register their layers only when a viewer adds
     // them, after the core catalog is sealed. The browser dialog and the
@@ -172,6 +175,25 @@ export function createApplicationTools({
       mapStackController,
       shareLink: styleManager.shareLinkManager,
       requestRender: governorRequestRender,
+      holdRender: (ownerId) => holdContinuousRender(ownerId),
+      releaseRender: (ownerId) => releaseContinuousRender(ownerId),
+      // The road tiles the Traffic layer reads (shared decode cache).
+      loadRoads: async (box, { signal } = {}) => {
+        const { tiles } = await (roadTiles ??= createOpenFreeMapSource({
+          selectDecoded: ({ roads }) => ({ roads }),
+        })).fetchBounds(box, { zoom: 14, signal });
+        return tiles.flatMap((tile) => tile.roads ?? []);
+      },
+      loadVehicleModel: async (name) => {
+        const set = await loadFleetModelSet({
+          resolveAsset: (url) =>
+            `${import.meta.env?.BASE_URL || '/'}${url.replace(/^\//, '')}`,
+        });
+        const gltf = set.bytes.get(name);
+        if (!set.catalog[name] || !gltf) return null;
+        const spec = fleetModelSpec(set, name, set.catalog[name].length);
+        return { url: spec.url, gltf, scale: spec.scale, clearanceM: spec.clearanceM };
+      },
       // An application's own tile and dataset fetches, when it keeps them in
       // its own cache.
       fetchImpl: library.fetchImpl ?? undefined,

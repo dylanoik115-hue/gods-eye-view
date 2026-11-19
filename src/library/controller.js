@@ -68,6 +68,13 @@ export function createDataLibrary({
   shareLink = null,
   initialHash = globalThis.location?.hash ?? '',
   requestRender = () => {},
+  // Gliding live dots draw every frame while they move (render governor).
+  holdRender = () => {},
+  releaseRender = () => {},
+  // `(name) => Promise<model|null>`: a fleet vehicle for live dots up close.
+  loadVehicleModel = null,
+  // `(box, {signal}) => Promise<roads>`: drivable roads, for vehicle models.
+  loadRoads = null,
   zoomTo = null,
   storage = safeLocalStorage(),
   fetchTile = null,
@@ -159,6 +166,10 @@ export function createDataLibrary({
         onZoom,
         onRemove,
         requestRender,
+        holdRender,
+        releaseRender,
+        loadVehicleModel,
+        loadRoads,
       });
     if (entry.kind === 'dataset')
       return createLibraryDatasetLayer(entry, {

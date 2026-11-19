@@ -19,6 +19,7 @@ import {
   findCamera,
   findGlobe,
   findQuery,
+  rendererOf,
 } from '../render/rendererOf.js';
 import { cssColor } from '../render/color.js';
 import { markBaseTileset } from '../render/baseTilesets.js';
@@ -1022,6 +1023,102 @@ const LIVE_DOT_PX = 5;
 const LIVE_DOT_HEIGHT_M = 25;
 /** Past `cacheSeconds`, so each tick finds the cached copy expired. */
 const LIVE_DOT_TICK_SLACK_MS = 2000;
+/**
+ * Live dots carry no ids, so each load is matched to the last: a dot takes
+ * the nearest unclaimed dot of the last load within this many metres as
+ * where it was (a taxi covers about this in a minute), and glides from there.
+ */
+const LIVE_DOT_MATCH_M = 800;
+/** Closer than this, a matched dot holds rather than glides. */
+const LIVE_DOT_STILL_M = 12;
+/** Candidates kept per dot when matching (nearest first). */
+const LIVE_DOT_CANDIDATES = 4;
+const METRES_PER_DEG = 111_320;
+
+/**
+ * Match this load's positions to the last load's: for each new position,
+ * the index of the last-load position it most likely moved from, or -1.
+ * Pairs within `maxM` are claimed nearest first, each old position once.
+ * A grid keeps it near-linear for thousands of points.
+ * @param {Array<{lat: number, lon: number}>} previous
+ * @param {Array<{lat: number, lon: number}>} next
+ * @param {number} [maxM]
+ * @returns {Int32Array}
+ */
+export function matchLiveDots(previous, next, maxM = LIVE_DOT_MATCH_M) {
+  const result = new Int32Array(next.length).fill(-1);
+  if (!previous.length || !next.length) return result;
+  const cell = maxM / METRES_PER_DEG;
+  const key = (lat, lon) => `${Math.floor(lat / cell)},${Math.floor(lon / cell)}`;
+  const grid = new Map();
+  previous.forEach((point, index) => {
+    const k = key(point.lat, point.lon);
+    let bucket = grid.get(k);
+    if (!bucket) grid.set(k, (bucket = []));
+    bucket.push(index);
+  });
+  const pairs = [];
+  next.forEach((point, index) => {
+    const row = Math.floor(point.lat / cell);
+    const col = Math.floor(point.lon / cell);
+    const cos = Math.cos((point.lat * Math.PI) / 180);
+    const best = [];
+    for (let dr = -1; dr <= 1; dr++)
+      for (let dc = -1; dc <= 1; dc++) {
+        const bucket = grid.get(`${row + dr},${col + dc}`);
+        if (!bucket) continue;
+        for (const j of bucket) {
+          const other = previous[j];
+          const dy = (other.lat - point.lat) * METRES_PER_DEG;
+          const dx = (other.lon - point.lon) * METRES_PER_DEG * cos;
+          const d = Math.hypot(dx, dy);
+          if (d > maxM) continue;
+          if (best.length < LIVE_DOT_CANDIDATES) best.push([d, j]);
+          else if (d < best[best.length - 1][0]) best[best.length - 1] = [d, j];
+          else continue;
+          best.sort((a, b) => a[0] - b[0]);
+        }
+      }
+    for (const [d, j] of best) pairs.push([d, index, j]);
+  });
+  pairs.sort((a, b) => a[0] - b[0]);
+  const taken = new Uint8Array(previous.length);
+  for (const [, i, j] of pairs) {
+    if (result[i] !== -1 || taken[j]) continue;
+    result[i] = j;
+    taken[j] = 1;
+  }
+  return result;
+}
+
+/**
+ * With a vehicle model (`display.model`), a dot nearer the eye than this is
+ * drawn as the model instead (the dot hides past the same distance).
+ */
+const LIVE_MODEL_RANGE_M = 900;
+/** Smallest a vehicle model is drawn on screen, CSS px. */
+const LIVE_MODEL_MIN_PX = 36;
+/** A car this near a road is put on it, facing along it. */
+const ROAD_SNAP_M = 35;
+/** Roads are loaded this far round the eye, again once it moves this far. */
+const ROAD_AREA_M = 1500;
+const ROAD_REFETCH_M = 600;
+/** Road index cell, degrees (~55 m). */
+const ROAD_CELL_DEG = 0.0005;
+/** Off a two-way road's centre line into its left lane (Singapore keeps left). */
+const ROAD_LANE_OFFSET_M = 1.8;
+/** Models drawn at most, nearest first. */
+const LIVE_MODEL_MAX = 200;
+/** How often near models move along their glide, ms (models have no clock). */
+const LIVE_MODEL_TICK_MS = 100;
+const DEG = Math.PI / 180;
+
+/** A round dot as an icon, for dots that glide (icons move on the renderer's clock). */
+function liveDotImage(css) {
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="${css}" stroke="rgba(0,0,0,0.65)" stroke-width="2"/></svg>`,
+  };
+}
 
 /**
  * A dense live dataset drawn as dots (`display.dots`): every point a small
@@ -1040,15 +1137,47 @@ export function createLibraryDotsLayer(
     onZoom = null,
     onRemove = null,
     requestRender = () => {},
+    holdRender = () => {},
+    releaseRender = () => {},
+    /**
+     * `(name) => Promise<{url, gltf?, scale, clearanceM}|null>`: the vehicle
+     * model `display.model` names, from the application's model set.
+     */
+    loadVehicleModel = null,
+    /**
+     * `(box, {signal}) => Promise<Array<{coordinates: [lon, lat][], oneway}>>`:
+     * drivable roads in a box, to put vehicle models on and turn along.
+     */
+    loadRoads = null,
+    now = () => Date.now(),
     setInterval: every = globalThis.setInterval,
     clearInterval: stopEvery = globalThis.clearInterval,
   },
 ) {
   const id = libraryLayerId(entry.id);
-  const color = cssColor(entry.display.color || DEFAULT_DATASET_COLOR) ?? [
-    1, 1, 1, 1,
-  ];
+  const cssFill = entry.display.color || DEFAULT_DATASET_COLOR;
+  const color = cssColor(cssFill) ?? [1, 1, 1, 1];
+  const image = liveDotImage(cssFill);
   const tickMs = entry.source.cacheSeconds * 1000 + LIVE_DOT_TICK_SLACK_MS;
+  /** Whether dots glide: icons on the renderer's clock, else still points. */
+  let glides = false;
+  /** Where each drawn dot ends up, with its icon id, for the next match. */
+  let drawnDots = [];
+  let nextDotId = 0;
+  const holdId = `library-dots:${entry.id}`;
+  /** Each gliding dot's segment, by icon id: where near models are drawn from. */
+  const segments = new Map();
+  /** The vehicle model: undefined until asked for, null when there is none. */
+  let vehicle;
+  let modelSet = null;
+  let modelSetKind = null;
+  /** Road segments by index cell; where they were loaded round, and a load. */
+  let roadCells = null;
+  let roadsAround = null;
+  let roadsLoading = null;
+  let modelTimer = null;
+  let modelsShown = false;
+  const modelTint = cssColor(entry.display.modelColor || cssFill) ?? color;
   let viewer = null;
   let enabled = false;
   let set = null;
@@ -1070,14 +1199,389 @@ export function createLibraryDotsLayer(
       /* its scene is already gone */
     }
     set = null;
+    drawnDots = [];
+    segments.clear();
+    try {
+      modelSet?.dispose();
+    } catch {
+      /* its scene is already gone */
+    }
+    modelSet = null;
+    modelSetKind = null;
+    modelsShown = false;
+    roadCells = null;
+    roadsAround = null;
+    releaseRender(holdId);
   }
 
   function stop() {
     if (timer !== null) stopEvery(timer);
     timer = null;
+    if (modelTimer !== null) stopEvery(modelTimer);
+    modelTimer = null;
     controller?.abort();
     controller = null;
     loading = false;
+  }
+
+  const at = ({ lon, lat }) => fromDegrees(lon, lat, LIVE_DOT_HEIGHT_M);
+
+  /** Still points, for a renderer that cannot move icons on its clock. */
+  function stillDots(positions) {
+    return positions.map(({ lon, lat }, index) => ({
+      id: `p${index}`,
+      pos: { lon, lat, height: LIVE_DOT_HEIGHT_M },
+      height: 'absolute',
+      disableDepthTest: Infinity,
+      pixelSize: LIVE_DOT_PX,
+      color,
+      outlineColor: [0, 0, 0, 0.6],
+      outlineWidth: 1,
+    }));
+  }
+
+  /**
+   * Icons that glide from where the last load had them to where this load
+   * has them, over one refresh interval: matched by nearest position, since
+   * the feed has no ids. New ones appear where they are; gone ones go.
+   */
+  function glidingDots(positions) {
+    const match = matchLiveDots(drawnDots, positions);
+    const t0 = now();
+    const t1 = t0 + tickMs;
+    const next = [];
+    const items = positions.map((position, index) => {
+      const from = match[index] === -1 ? null : drawnDots[match[index]];
+      const dotId = from ? from.id : `d${nextDotId++}`;
+      next.push({ id: dotId, lat: position.lat, lon: position.lon });
+      segments.set(dotId, {
+        fromLat: from ? from.lat : position.lat,
+        fromLon: from ? from.lon : position.lon,
+        toLat: position.lat,
+        toLon: position.lon,
+        t0,
+        t1,
+      });
+      const to = at(position);
+      const cos = Math.cos((position.lat * Math.PI) / 180);
+      const moved = from
+        ? Math.hypot(
+            (from.lat - position.lat) * METRES_PER_DEG,
+            (from.lon - position.lon) * METRES_PER_DEG * cos,
+          )
+        : 0;
+      return {
+        id: dotId,
+        pos: to,
+        height: 'absolute',
+        disableDepthTest: Infinity,
+        image,
+        size: [LIVE_DOT_PX + 2, LIVE_DOT_PX + 2],
+        // Nearer than this the dot is a vehicle model instead.
+        ...(vehicle ? { displayRange: [LIVE_MODEL_RANGE_M, Infinity] } : {}),
+        motion:
+          from && moved >= LIVE_DOT_STILL_M
+            ? { kind: 'lerp', from: at(from), to, t0, t1 }
+            : { kind: 'hold' },
+      };
+    });
+    drawnDots = next;
+    const live = new Set(next.map((dot) => dot.id));
+    for (const dotId of segments.keys()) if (!live.has(dotId)) segments.delete(dotId);
+    return items;
+  }
+
+  /** Where a segment's vehicle is at `t`, with its course. */
+  function along(segment, t) {
+    const span = segment.t1 - segment.t0;
+    const f = span > 0 ? Math.min(1, Math.max(0, (t - segment.t0) / span)) : 1;
+    const lat = segment.fromLat + (segment.toLat - segment.fromLat) * f;
+    const lon = segment.fromLon + (segment.toLon - segment.fromLon) * f;
+    const cos = Math.cos(lat * DEG);
+    const east = (segment.toLon - segment.fromLon) * cos;
+    const north = segment.toLat - segment.fromLat;
+    const moving = Math.abs(east) + Math.abs(north) > 1e-7;
+    const courseDeg = moving ? (Math.atan2(east, north) / DEG + 360) % 360 : null;
+    return { lat, lon, f, courseDeg };
+  }
+
+  /**
+   * What the ground is: with the globe shown (a map under 3D building
+   * models), its terrain, so a car never lands on a building's roof; with
+   * only the photoreal city drawn, its surface (roads where taxis are).
+   */
+  function groundKind() {
+    return findGlobe(viewer)?.isGlobeVisible?.() === false
+      ? 'surface'
+      : 'terrain';
+  }
+
+  /** A height worth drawing on: a real surface's, not the bare ellipsoid's. */
+  const usableHeight = (sample) =>
+    sample && sample.source !== 'ellipsoid' && Number.isFinite(sample.height)
+      ? sample.height
+      : null;
+
+  /** Sample the ground at near segments' ends, once each (again if it missed). */
+  function sampleGround(near) {
+    const query = findQuery(viewer);
+    if (!query?.sampleHeight) return;
+    const wanted = near.filter(
+      ({ segment }) => segment.toH === undefined && !segment.sampling,
+    );
+    if (!wanted.length) return;
+    for (const { segment } of wanted) segment.sampling = true;
+    const points = wanted.flatMap(({ segment }) => [
+      { lon: segment.fromLon, lat: segment.fromLat },
+      { lon: segment.toLon, lat: segment.toLat },
+    ]);
+    query
+      .sampleHeight(points, { against: groundKind() })
+      .then((samples) => {
+        wanted.forEach(({ segment }, index) => {
+          segment.sampling = false;
+          const fromH = usableHeight(samples[index * 2]);
+          const toH = usableHeight(samples[index * 2 + 1]);
+          if (fromH === null || toH === null) return;
+          segment.fromH = fromH;
+          segment.toH = toH;
+        });
+      })
+      .catch(() => {
+        for (const { segment } of wanted) segment.sampling = false;
+      });
+  }
+
+  /** The ground under `place` from what is loaded now; null if unknown. */
+  function groundNow(place) {
+    const height = findQuery(viewer)?.sampleHeightNow?.(
+      { lon: place.lon, lat: place.lat },
+      { against: groundKind() },
+    );
+    return Number.isFinite(height) && height !== 0 ? height : null;
+  }
+
+  const cellKey = (lat, lon) =>
+    `${Math.floor(lat / ROAD_CELL_DEG)},${Math.floor(lon / ROAD_CELL_DEG)}`;
+
+  /** Index roads' segments by the cells their ends and middle fall in. */
+  function indexRoads(roads) {
+    const cells = new Map();
+    const put = (key, segment) => {
+      let list = cells.get(key);
+      if (!list) cells.set(key, (list = []));
+      if (list.at(-1) !== segment) list.push(segment);
+    };
+    for (const road of roads) {
+      const points = road?.coordinates;
+      if (!Array.isArray(points)) continue;
+      for (let i = 1; i < points.length; i++) {
+        const [lon0, lat0] = points[i - 1];
+        const [lon1, lat1] = points[i];
+        const segment = { lat0, lon0, lat1, lon1, oneway: road.oneway === 1 };
+        const steps = Math.max(
+          1,
+          Math.ceil(
+            Math.max(Math.abs(lat1 - lat0), Math.abs(lon1 - lon0)) /
+              ROAD_CELL_DEG,
+          ),
+        );
+        for (let k = 0; k <= steps; k++)
+          put(
+            cellKey(lat0 + ((lat1 - lat0) * k) / steps, lon0 + ((lon1 - lon0) * k) / steps),
+            segment,
+          );
+      }
+    }
+    return cells;
+  }
+
+  /** Load roads round the eye when it has moved far from the last load. */
+  function ensureRoads(eye) {
+    if (!loadRoads || roadsLoading) return;
+    if (roadsAround) {
+      const dx = (eye.lon - roadsAround.lon) * METRES_PER_DEG * Math.cos(eye.lat * DEG);
+      const dy = (eye.lat - roadsAround.lat) * METRES_PER_DEG;
+      if (Math.hypot(dx, dy) < ROAD_REFETCH_M) return;
+    }
+    const half = ROAD_AREA_M / METRES_PER_DEG;
+    const halfLon = half / Math.max(0.2, Math.cos(eye.lat * DEG));
+    const around = { lat: eye.lat, lon: eye.lon };
+    roadsLoading = Promise.resolve(
+      loadRoads({
+        west: eye.lon - halfLon,
+        south: eye.lat - half,
+        east: eye.lon + halfLon,
+        north: eye.lat + half,
+      }),
+    )
+      .then((roads) => {
+        if (!enabled) return;
+        roadCells = indexRoads(roads || []);
+        roadsAround = around;
+      })
+      .catch(() => {
+        // Tried again once the eye moves on.
+        roadsAround = around;
+      })
+      .finally(() => {
+        roadsLoading = null;
+      });
+  }
+
+  const turn = (deg) => ((deg % 360) + 360) % 360;
+  const apart = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+
+  /**
+   * The nearest road point to a car, with the road's course: along the way
+   * the car is going (`courseDeg`), or a one-way road's own way; in the
+   * left lane of a two-way road. Null off the roads loaded.
+   */
+  function snapToRoad(lat, lon, courseDeg) {
+    if (!roadCells) return null;
+    const row = Math.floor(lat / ROAD_CELL_DEG);
+    const col = Math.floor(lon / ROAD_CELL_DEG);
+    const cos = Math.cos(lat * DEG);
+    let best = null;
+    for (let dr = -1; dr <= 1; dr++)
+      for (let dc = -1; dc <= 1; dc++) {
+        const list = roadCells.get(`${row + dr},${col + dc}`);
+        if (!list) continue;
+        for (const segment of list) {
+          // Local metres, the car at the origin.
+          const ax = (segment.lon0 - lon) * METRES_PER_DEG * cos;
+          const ay = (segment.lat0 - lat) * METRES_PER_DEG;
+          const bx = (segment.lon1 - lon) * METRES_PER_DEG * cos;
+          const by = (segment.lat1 - lat) * METRES_PER_DEG;
+          const vx = bx - ax;
+          const vy = by - ay;
+          const length2 = vx * vx + vy * vy;
+          if (!(length2 > 0)) continue;
+          const t = Math.min(1, Math.max(0, -(ax * vx + ay * vy) / length2));
+          const px = ax + vx * t;
+          const py = ay + vy * t;
+          const d = Math.hypot(px, py);
+          if (d <= ROAD_SNAP_M && (!best || d < best.d))
+            best = { d, px, py, vx, vy, oneway: segment.oneway };
+        }
+      }
+    if (!best) return null;
+    let roadDeg = turn(Math.atan2(best.vx, best.vy) / DEG);
+    if (!best.oneway && courseDeg !== null && courseDeg !== undefined && apart(roadDeg, courseDeg) > 90)
+      roadDeg = turn(roadDeg + 180);
+    let { px, py } = best;
+    if (!best.oneway) {
+      // The left of the way it faces: east -cos, north +sin of its course.
+      const h = roadDeg * DEG;
+      px += -Math.cos(h) * ROAD_LANE_OFFSET_M;
+      py += Math.sin(h) * ROAD_LANE_OFFSET_M;
+    }
+    return {
+      lat: lat + py / METRES_PER_DEG,
+      lon: lon + px / (METRES_PER_DEG * cos),
+      courseDeg: roadDeg,
+    };
+  }
+
+  /** Draw the vehicles near the eye as models moving along their glides. */
+  function tickModels() {
+    if (!enabled || !viewer || !vehicle || !glides) return;
+    const pose = findCamera(viewer)?.pose?.();
+    if (!pose?.position) return;
+    const eye = toLonLatH(pose.position);
+    const clear = () => {
+      if (!modelsShown) return;
+      modelSet?.set([]);
+      modelsShown = false;
+      render();
+    };
+    if (!(eye.height < LIVE_MODEL_RANGE_M * 1.5)) return clear();
+    const t = now();
+    const cos = Math.cos(eye.lat * DEG);
+    const range2 = LIVE_MODEL_RANGE_M * LIVE_MODEL_RANGE_M;
+    const near = [];
+    for (const [dotId, segment] of segments) {
+      const place = along(segment, t);
+      const dx = (place.lon - eye.lon) * METRES_PER_DEG * cos;
+      const dy = (place.lat - eye.lat) * METRES_PER_DEG;
+      const d2 = dx * dx + dy * dy + eye.height * eye.height;
+      if (d2 < range2) near.push({ dotId, segment, place, d2 });
+    }
+    if (!near.length) return clear();
+    ensureRoads(eye);
+    near.sort((a, b) => a.d2 - b.d2);
+    if (near.length > LIVE_MODEL_MAX) near.length = LIVE_MODEL_MAX;
+    // Models stand at absolute heights (the renderer clamps none): the
+    // ground at each segment's two fixes, sampled once, blended along it;
+    // the terrain under a map, so a car never lands on a building's roof.
+    const kind = groundKind();
+    if (modelSetKind !== kind) {
+      for (const segment of segments.values()) {
+        segment.toH = undefined;
+        segment.fromH = undefined;
+      }
+      modelSetKind = kind;
+    }
+    sampleGround(near);
+    modelSet ??= drawOf(viewer).models({ id: `${id}:models`, pickable: false });
+    modelSet.set(
+      near.map(({ dotId, segment, place }) => {
+        const ground =
+          segment.toH === undefined
+            ? groundNow(place)
+            : segment.fromH + (segment.toH - segment.fromH) * place.f;
+        // On the nearest road, facing along it the way the car goes.
+        const onRoad = snapToRoad(
+          place.lat,
+          place.lon,
+          place.courseDeg ?? segment.lastCourseDeg ?? null,
+        );
+        if (onRoad) {
+          place.lat = onRoad.lat;
+          place.lon = onRoad.lon;
+        }
+        segment.lastCourseDeg =
+          onRoad?.courseDeg ?? place.courseDeg ?? segment.lastCourseDeg ?? 0;
+        return {
+          id: dotId,
+          url: vehicle.url,
+          ...(vehicle.gltf ? { gltf: vehicle.gltf } : {}),
+          pos: {
+            lon: place.lon,
+            lat: place.lat,
+            height: (ground ?? 0) + (vehicle.clearanceM || 0),
+          },
+          // Unknown ground (not yet loaded): not drawn this tick.
+          show: ground !== null,
+          height: 'absolute',
+          // Fleet models face -X: half a turn from the contract's heading 0.
+          orientation: {
+            heading: (segment.lastCourseDeg + 180) * DEG,
+            pitch: 0,
+            roll: 0,
+          },
+          scale: vehicle.scale,
+          // A car stays readable from a few hundred metres up.
+          minPixelSize: LIVE_MODEL_MIN_PX,
+          tint: modelTint,
+          colorBlend: { mode: 'mix', amount: 0.65 },
+          displayRange: [0, LIVE_MODEL_RANGE_M],
+        };
+      }),
+    );
+    modelsShown = true;
+  }
+
+  async function ensureVehicle() {
+    if (vehicle !== undefined || !entry.display.model || !loadVehicleModel)
+      return;
+    vehicle = null;
+    try {
+      vehicle = (await loadVehicleModel(entry.display.model)) ?? null;
+    } catch (error) {
+      console.warn(`[Library] ${entry.id} vehicle model unavailable:`, error);
+      vehicle = null;
+    }
   }
 
   async function load() {
@@ -1090,30 +1594,28 @@ export function createLibraryDotsLayer(
         signal: current.signal,
       });
       if (!enabled || current.signal.aborted) return;
-      const dots = [];
+      const positions = [];
       for (const part of localGeojsonParts(result.features))
         if (part.kind === 'point')
-          dots.push({
-            id: part.id,
-            pos: {
-              lon: part.coordinates[0],
-              lat: part.coordinates[1],
-              height: LIVE_DOT_HEIGHT_M,
-            },
-            height: 'absolute',
-            disableDepthTest: Infinity,
-            pixelSize: LIVE_DOT_PX,
-            color,
-            outlineColor: [0, 0, 0, 0.6],
-            outlineWidth: 1,
+          positions.push({ lon: part.coordinates[0], lat: part.coordinates[1] });
+      glides = rendererOf(viewer)?.capabilities?.has?.('motionSegments') === true;
+      const dots = glides ? glidingDots(positions) : stillDots(positions);
+      set ??= glides
+        ? drawOf(viewer).icons({
+            id: `${id}:dots`,
+            pickable: false,
+            horizonCull: true,
+            blend: 'translucent',
+            motionClock: { kind: 'live', delayMs: 0 },
+          })
+        : drawOf(viewer).points({
+            id: `${id}:dots`,
+            pickable: false,
+            // Drawn over everything, so the far side of the globe is culled.
+            horizonCull: true,
           });
-      set ??= drawOf(viewer).points({
-        id: `${id}:dots`,
-        pickable: false,
-        // Drawn over everything, so the far side of the globe is culled.
-        horizonCull: true,
-      });
       set.set(dots);
+      if (glides) holdRender(holdId);
       count = dots.length;
       truncated = result.truncated;
       extent = featureExtent(result.features) || extent;
@@ -1151,7 +1653,9 @@ export function createLibraryDotsLayer(
       if (set) set.show = true;
       stop();
       timer = every(() => void load(), tickMs);
+      await ensureVehicle();
       await load();
+      if (vehicle) modelTimer = every(tickModels, LIVE_MODEL_TICK_MS);
     },
     async disable() {
       enabled = false;
@@ -1184,7 +1688,17 @@ export function createLibraryDotsLayer(
       ),
     /** QA/test view of the current load. */
     getDiagnostics() {
-      return { count, loading, ticking: timer !== null };
+      const sampled = [...segments.values()].filter((s) => s.toH !== undefined);
+      return {
+        count,
+        loading,
+        ticking: timer !== null,
+        glides,
+        models: modelsShown,
+        ground: modelSetKind,
+        sampledSegments: sampled.length,
+        heightSample: sampled.slice(0, 3).map((s) => [s.fromH, s.toH]),
+      };
     },
   };
 }

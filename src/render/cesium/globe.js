@@ -16,6 +16,7 @@
  */
 import * as Cesium from 'cesium';
 import { loadPhotorealisticTileset } from './google3d.js';
+import { createOsmBuildingsTileset } from './osmBuildings.js';
 import { provideUnboundGlobe } from '../rendererOf.js';
 import { isBaseTileset, markBaseTileset } from '../baseTilesets.js';
 import { listenerList, uncaught } from './common.js';
@@ -649,6 +650,39 @@ export function createCesiumGlobe(
     requestRender('base');
   }
 
+  // --- Overlay ---------------------------------------------------------------
+
+  /**
+   * Plain 3D building models drawn over the globe (not a base: the globe and
+   * its imagery stay). Loaded on first show with the renderer's ion token
+   * and kept, hidden, when turned off, so showing it again loads nothing.
+   */
+  let overlayTileset = null;
+  let overlayGen = 0;
+  async function setOverlay(spec) {
+    const gen = ++overlayGen;
+    if (!spec) {
+      if (overlayTileset && !overlayTileset.isDestroyed())
+        overlayTileset.show = false;
+      requestRender('base');
+      return;
+    }
+    if (spec.kind !== 'osmBuildings')
+      throw new TypeError(`This renderer has no ${spec.kind} overlay`);
+    if (!overlayTileset || overlayTileset.isDestroyed()) {
+      const tileset = await createOsmBuildingsTileset(
+        spec.token ?? credentials.worldDataToken ?? '',
+      );
+      if (gen !== overlayGen || disposed) {
+        if (!tileset.isDestroyed()) tileset.destroy();
+        return;
+      }
+      overlayTileset = scene.primitives.add(tileset);
+    }
+    overlayTileset.show = true;
+    requestRender('base');
+  }
+
   // --- Port ------------------------------------------------------------------
 
   const port = {
@@ -666,6 +700,7 @@ export function createCesiumGlobe(
       list: imagery.list,
     },
     sky: { get: readSky, set: setSky },
+    setOverlay,
     isSettled,
     on(event, cb) {
       if (event !== 'progress') return () => {};
@@ -691,6 +726,9 @@ export function createCesiumGlobe(
     dispose() {
       if (disposed) return;
       disposed = true;
+      overlayGen += 1;
+      if (overlayTileset) destroyTileset(overlayTileset);
+      overlayTileset = null;
       photorealGen += 1;
       if (parked) {
         destroyTileset(parked.tileset);

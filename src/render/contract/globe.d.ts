@@ -349,6 +349,12 @@ export interface GlobePort {
   /** Show or hide the globe surface (hidden under photoreal). */
   setGlobeVisible(visible: boolean): void;
   /**
+   * Plain 3D building models over the globe (`osmBuildings`, Cesium OSM
+   * Buildings through the renderer's ion token), or none. Optional: a
+   * renderer without it draws no overlay.
+   */
+  setOverlay?(spec: { kind: 'osmBuildings'; token?: string } | null): Promise<void>;
+  /**
    * `globeVisibility`: whether the globe surface is shown now, as
    * `setGlobeVisible` or whoever last set it left it. For code that only holds
    * the scene and must know whether the surface it drapes on or samples is

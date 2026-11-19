@@ -12,7 +12,7 @@ test('loading the Cesium map engine provides it to the map stacks', () => {
   assert.equal(mapEngine(), cesiumMapEngine);
 });
 
-test('ion stacks name the Cesium ion world imagery assets', () => {
+test('ion stacks name Cesium ion imagery assets: Bing world imagery and Google 2D', () => {
   const styles = Object.fromEntries(
     MAP_STACKS.filter(({ kind }) => kind === 'ion').map(({ id, style }) => [
       id,
@@ -22,6 +22,10 @@ test('ion stacks name the Cesium ion world imagery assets', () => {
   assert.deepEqual(styles, {
     'bing-aerial': Cesium.IonWorldImageryStyle.AERIAL,
     'bing-labels': Cesium.IonWorldImageryStyle.AERIAL_WITH_LABELS,
+    // Google Maps 2D Roadmap under the 3D buildings, and on its own.
+    'osm-3d': 3830184,
+    'google-satellite': 3830183,
+    'google-roadmap': 3830184,
   });
 });
 

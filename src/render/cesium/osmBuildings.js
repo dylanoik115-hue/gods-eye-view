@@ -12,6 +12,8 @@ import * as Cesium from 'cesium';
 export const OSM_BUILDINGS_ASSET_ID = 96188;
 
 const HEIGHT = "${feature['cesium#estimatedHeight']}";
+/** Share of a face's colour that glows back regardless of the sun. */
+const CLAY_GLOW = 0.55;
 
 /** Off-white models, lighter with height; the scene's lighting shades them. */
 export const OSM_BUILDINGS_STYLE = Object.freeze({
@@ -37,13 +39,20 @@ export async function createOsmBuildingsTileset(accessToken) {
     OSM_BUILDINGS_ASSET_ID,
     { accessToken: token },
   );
-  const tileset = await Cesium.Cesium3DTileset.fromUrl(resource, {
-    // Plenty for a city at street level, and far fewer requests (and ion
-    // streaming) than the default screen-space error.
-    maximumScreenSpaceError: 24,
-  });
+  const tileset = await Cesium.Cesium3DTileset.fromUrl(resource);
   tileset.style = new Cesium.Cesium3DTileStyle(
     JSON.parse(JSON.stringify(OSM_BUILDINGS_STYLE)),
   );
+  // Clay, whatever the hour: the sun still shades the faces, but a share of
+  // each face's own colour glows back, so an evening city reads as white
+  // models rather than black blocks.
+  tileset.customShader = new Cesium.CustomShader({
+    lightingModel: Cesium.LightingModel.PBR,
+    fragmentShaderText: `
+      void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+        material.emissive += material.diffuse * ${CLAY_GLOW.toFixed(2)};
+      }
+    `,
+  });
   return tileset;
 }

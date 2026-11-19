@@ -19,6 +19,8 @@
   "display": {
     "color": "#f6c343",
     "dots": true,
+    "model": "car",
+    "modelColor": "#ffd400",
     "fields": ["taxi_count", "timestamp"]
   },
   "licence": {
