@@ -211,3 +211,13 @@ body.gev-simple {
     display: none;
   }
 }
+
+/* With its expert rows hidden, the open CCTV panel fits its picture and
+   controls instead of filling the right column with empty glass. */
+body.gev-simple #right-context-rail > #cctv-panel:not(.collapsed) {
+  flex: 0 0 auto;
+  height: auto;
+}
+body.gev-simple #right-context-rail > #cctv-panel:not(.collapsed) > .cctv-panel-inner {
+  height: auto;
+}
