@@ -1,0 +1,34 @@
+{
+  "id": "sg-taxi-availability",
+  "kind": "dataset",
+  "family": "movement",
+  "title": "Singapore available taxis (live)",
+  "provider": "Land Transport Authority",
+  "description": "Every taxi in Singapore that is free for hire right now (about 4,000), from LTA's taxi availability feed on data.gov.sg. Refreshed every minute. Positions only: taxis carry no ID.",
+  "icon": "🚕",
+  "maintainer": "github:dylanoik115-hue",
+  "coverage": { "countries": ["SG"], "bbox": [103.59, 1.15, 104.1, 1.48] },
+  "source": {
+    "format": "geojson",
+    "url": "https://api.data.gov.sg/v1/transport/taxi-availability",
+    "fetch": "browser-direct",
+    "cacheSeconds": 60,
+    "maxBytes": 1048576,
+    "maxFeatures": 10
+  },
+  "display": {
+    "color": "#f6c343",
+    "labels": false,
+    "fields": ["taxi_count", "timestamp"]
+  },
+  "licence": {
+    "name": "Singapore Open Data Licence v1.0",
+    "url": "https://data.gov.sg/open-data-licence"
+  },
+  "attribution": {
+    "text": "Land Transport Authority via data.gov.sg (Singapore Open Data Licence)",
+    "url": "https://data.gov.sg/"
+  },
+  "status": "community",
+  "reviewed": "2026-11-19"
+}

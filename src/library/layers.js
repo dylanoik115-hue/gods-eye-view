@@ -198,7 +198,9 @@ export function createLibraryDatasetLayer(
       color: entry.display.color || DEFAULT_DATASET_COLOR,
       icon: entry.icon,
       source: entry.provider,
-      labels: true,
+      // A dense live feed (thousands of unnamed points) sets labels: false
+      // so each dot stays a dot rather than an overlay card.
+      labels: entry.display.labels !== false,
       // The pointer input the layer's clicks come through (tests pass one).
       ...(inputFor ? { inputFor } : {}),
       featureColor: colorBy
