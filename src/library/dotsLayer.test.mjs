@@ -222,6 +222,10 @@ test('a taxi that moved glides there over one refresh', async (t) => {
   const set = [...draw.sets.values()].find((s) => s.spec.id.endsWith(':dots'));
   const [item] = [...set.items.values()];
   assert.equal(item.motion.kind, 'lerp');
+  const trailSet = [...draw.sets.values()].find((s) => s.spec.id.endsWith(':trails'));
+  const [trail] = [...trailSet.items.values()];
+  assert.equal(trail.style.kind, 'flow', 'a moving taxi trails flowing dashes');
+  assert.equal(trail.positions.length, 2);
   assert.equal(item.motion.t0, 70_000);
   assert.equal(item.motion.t1, 70_000 + ticks[0].ms);
   assert.notDeepEqual(item.motion.from, item.motion.to);

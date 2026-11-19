@@ -1032,6 +1032,13 @@ const LIVE_DOT_TICK_SLACK_MS = 2000;
 const LIVE_DOT_MATCH_M = 800;
 /** Closer than this, a matched dot holds rather than glides. */
 const LIVE_DOT_STILL_M = 12;
+/**
+ * Moving dots draw a trail along the way they glide, its dashes flowing the
+ * way they go: from afar a taxi moves a pixel a second, and the flow is what
+ * reads as traffic. Hidden below this eye height, where the cars are models.
+ */
+const LIVE_TRAIL_MIN_EYE_M = 1_100;
+const LIVE_TRAIL_CELL_M = 30;
 /** Candidates kept per dot when matching (nearest first). */
 const LIVE_DOT_CANDIDATES = 4;
 const METRES_PER_DEG = 111_320;
@@ -1164,6 +1171,8 @@ export function createLibraryDotsLayer(
   let vehicle;
   let modelSet = null;
   let modelSetKind = null;
+  let trailSet = null;
+  let trails = [];
   /** The roads near the eye, to put vehicle models on. */
   const roads = createRoadSnapper({ loadRoads, isActive: () => enabled });
   let modelTimer = null;
@@ -1200,6 +1209,13 @@ export function createLibraryDotsLayer(
     modelSet = null;
     modelSetKind = null;
     modelsShown = false;
+    try {
+      trailSet?.dispose();
+    } catch {
+      /* its scene is already gone */
+    }
+    trailSet = null;
+    trails = [];
     roads.clear();
     releaseRender(holdId);
   }
@@ -1236,6 +1252,7 @@ export function createLibraryDotsLayer(
    * the feed has no ids. New ones appear where they are; gone ones go.
    */
   function glidingDots(positions) {
+    trails = [];
     const match = matchLiveDots(drawnDots, positions);
     const t0 = now();
     const t1 = t0 + tickMs;
@@ -1260,6 +1277,26 @@ export function createLibraryDotsLayer(
             (from.lon - position.lon) * METRES_PER_DEG * cos,
           )
         : 0;
+      if (from && moved >= LIVE_DOT_STILL_M)
+        trails.push({
+          id: dotId,
+          positions: [at(from), to],
+          widthPx: 2,
+          mode: '3d',
+          style: {
+            kind: 'flow',
+            color: [color[0], color[1], color[2], 0.7],
+            repeat: Math.max(2, Math.round(moved / LIVE_TRAIL_CELL_M)),
+            duty: 0.5,
+            speed: 1.2,
+          },
+          // Under a 3D city's surface it still shows, as bright dashes.
+          depthFail: {
+            kind: 'dash',
+            color: [color[0], color[1], color[2], 0.9],
+            length: 12,
+          },
+        });
       return {
         id: dotId,
         pos: to,
@@ -1357,6 +1394,10 @@ export function createLibraryDotsLayer(
     const pose = findCamera(viewer)?.pose?.();
     if (!pose?.position) return;
     const eye = toLonLatH(pose.position);
+    if (trailSet) {
+      const want = eye.height > LIVE_TRAIL_MIN_EYE_M;
+      if (trailSet.show !== want) trailSet.show = want;
+    }
     const clear = () => {
       if (!modelsShown) return;
       modelSet?.set([]);
@@ -1483,7 +1524,11 @@ export function createLibraryDotsLayer(
             horizonCull: true,
           });
       set.set(dots);
-      if (glides) holdRender(holdId);
+      if (glides) {
+        trailSet ??= drawOf(viewer).lines({ id: `${id}:trails`, pickable: false });
+        trailSet.set(trails);
+        holdRender(holdId);
+      }
       count = dots.length;
       truncated = result.truncated;
       extent = featureExtent(result.features) || extent;
