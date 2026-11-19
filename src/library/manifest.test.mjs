@@ -248,3 +248,14 @@ test('display.dots is an optional boolean that survives validation', () => {
   const bad = validateLibraryManifest(dataset({ display: { dots: 'yes' } }));
   assert.ok(bad.errors.includes('display.dots must be a boolean'));
 });
+
+test('live dot feeds may refresh every 30 s; other datasets once a minute', () => {
+  const live = validateLibraryManifest(
+    dataset({ display: { dots: true }, source: { ...dataset().source, cacheSeconds: 30 } }),
+  );
+  assert.deepEqual(live.errors, []);
+  const plain = validateLibraryManifest(
+    dataset({ source: { ...dataset().source, cacheSeconds: 30 } }),
+  );
+  assert.ok(plain.errors.includes('source.cacheSeconds must be 60–86400'));
+});

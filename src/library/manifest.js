@@ -145,6 +145,8 @@ export const PACK_HOSTS = Object.freeze(['cctv']);
 
 export const DEFAULT_CACHE_SECONDS = 3600;
 export const MIN_CACHE_SECONDS = 60;
+/** The floor for `display.dots` feeds, which move between refreshes. */
+export const MIN_LIVE_DOTS_CACHE_SECONDS = 30;
 export const MAX_CACHE_SECONDS = 86_400;
 export const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 export const MAX_MAX_BYTES = 32 * 1024 * 1024;
@@ -338,13 +340,15 @@ function checkSource(entry, errors) {
         errors.push('source.url must contain {y} or {reverseY}');
     }
   }
+  // A live dot feed may refresh as often as its upstream does (a city's
+  // taxis every 30 s); anything else at most once a minute.
+  const minCache =
+    entry.display?.dots === true ? MIN_LIVE_DOTS_CACHE_SECONDS : MIN_CACHE_SECONDS;
   if (
     source.cacheSeconds !== undefined &&
-    !boundedInteger(source.cacheSeconds, MIN_CACHE_SECONDS, MAX_CACHE_SECONDS)
+    !boundedInteger(source.cacheSeconds, minCache, MAX_CACHE_SECONDS)
   )
-    errors.push(
-      `source.cacheSeconds must be ${MIN_CACHE_SECONDS}–${MAX_CACHE_SECONDS}`,
-    );
+    errors.push(`source.cacheSeconds must be ${minCache}–${MAX_CACHE_SECONDS}`);
   if (
     source.maxBytes !== undefined &&
     !boundedInteger(source.maxBytes, 1024, MAX_MAX_BYTES)

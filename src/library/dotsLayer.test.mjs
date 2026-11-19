@@ -60,7 +60,7 @@ function harness(t, answers) {
 
 test('the taxi entry draws as live dots', () => {
   assert.equal(entry.display.dots, true);
-  assert.equal(entry.source.cacheSeconds, 60);
+  assert.equal(entry.source.cacheSeconds, 30, 'as often as LTA updates it');
 });
 
 test('every point is one small unpickable dot in a single set', async (t) => {
@@ -85,7 +85,7 @@ test('it reloads every cacheSeconds while on and stops when off', async (t) => {
   await h.layer.init(h.viewer);
   await h.layer.enable(h.viewer);
   assert.equal(h.ticks.length, 1);
-  assert.ok(h.ticks[0].ms > 60_000, 'past the cache, so the tick finds it expired');
+  assert.ok(h.ticks[0].ms > 30_000, 'past the cache, so the tick finds it expired');
   await h.ticks[0].fn();
   assert.equal(h.dots()[0].items.size, 12, 'the same set takes the new positions');
   assert.equal(h.calls(), 2);
