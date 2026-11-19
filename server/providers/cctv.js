@@ -21,6 +21,7 @@ import { PROXY_SIGNALS } from '../../src/localRequestGate.mjs';
 import { createHlsPuller } from './cctv/stream.js';
 import { isMlitRiverAdjustmentImage } from './cctv/worldCameras.js';
 import { ottawaAuthorizedFrameUrl } from './cctv/ottawa.js';
+import { SG_SOURCE_KIND, singaporeCurrentFrameUrl } from './cctv/singapore.js';
 import { googleServerApiKey } from './places/google-key.js';
 export { CCTV_FRAME_FETCH_TIMEOUT_MS, fetchCctvImageFromUpstream };
 /**
@@ -660,11 +661,18 @@ export function cctvProxy({ sourceRoot = process.cwd() } = {}) {
                   cameraId,
                   ottawaAuthorizedFrameUrl(upstreamCandidate),
                 )
-              : source?.sourceKind === 'txdot-its'
-                ? await fetchTxdotSnapshot(upstreamCandidate)
-                : await fetchCctvImageFromUpstream(upstreamCandidate, {
-                    allowMjpeg: source?.sourceKind === 'taiwan-highway-motc',
-                  });
+              : source?.sourceKind === SG_SOURCE_KIND
+                ? await fetchCctvImageFromUpstream(
+                    // SG frame links rotate every capture; ask for the newest.
+                    (await singaporeCurrentFrameUrl(cameraId)) ||
+                      upstreamCandidate,
+                    { sniffBinaryJpeg: true },
+                  )
+                : source?.sourceKind === 'txdot-its'
+                  ? await fetchTxdotSnapshot(upstreamCandidate)
+                  : await fetchCctvImageFromUpstream(upstreamCandidate, {
+                      allowMjpeg: source?.sourceKind === 'taiwan-highway-motc',
+                    });
         if (
           source?.sourceKind === 'mlit-river' &&
           isMlitRiverAdjustmentImage(upstreamImage)
