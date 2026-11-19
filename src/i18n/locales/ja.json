@@ -4208,5 +4208,11 @@
   "Select a map item to see its details.": "地図上の項目を選択すると詳細が表示されます。",
   "Bilawal on {site}": "{site}のBilawal",
   "Bilawal's website": "Bilawalのウェブサイト",
-  "BACK": "戻る"
+  "BACK": "戻る",
+  "Taxis": "タクシー",
+  "Simple": "シンプル",
+  "Pro": "プロ",
+  "Quick toggles": "クイック切り替え",
+  "Places": "場所",
+  "Simple or Pro view": "シンプル表示またはプロ表示"
 }

@@ -9,6 +9,8 @@ import {
   _resetRenderGovernorForTest,
   uninstallRenderGovernor,
   IDLE_FRAME_RATE,
+  setContinuousFrameCap,
+  getContinuousFrameCap,
 } from './renderGovernor.js';
 import { framePortFor } from './testSupport/fakeFramePort.mjs';
 
@@ -292,4 +294,20 @@ test('installing again drops a camera hold the old listeners can no longer relea
   installRenderGovernor(frame, { camera, ...timers });
   assert.equal(scene.requestRenderMode, true);
   assert.equal(timers.pending, 0);
+});
+
+test('a frame cap bounds both the held and the idle rate, and lifts', () => {
+  const { viewer, scene } = makeViewer();
+  installRenderGovernor(framePortFor(viewer.scene));
+  setContinuousFrameCap(30);
+  assert.equal(getContinuousFrameCap(), 30);
+  assert.equal(scene.targetFps, 30, 'idle: the lower of 60 and the cap');
+  holdContinuousRender('flights');
+  assert.equal(scene.targetFps, 30, 'held: the cap, not the display rate');
+  setContinuousFrameCap(0);
+  assert.equal(scene.targetFps, 0, 'lifted: the display rate again');
+  releaseContinuousRender('flights');
+  assert.equal(scene.targetFps, IDLE_FRAME_RATE);
+  setContinuousFrameCap(-5);
+  assert.equal(getContinuousFrameCap(), 0, 'nonsense is no cap');
 });

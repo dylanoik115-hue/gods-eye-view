@@ -4420,5 +4420,11 @@
   "Select a map item to see its details.": "Selecione um item do mapa para ver seus detalhes.",
   "Bilawal on {site}": "Bilawal no {site}",
   "Bilawal's website": "Site de Bilawal",
-  "BACK": "VOLTAR"
+  "BACK": "VOLTAR",
+  "Taxis": "Táxis",
+  "Simple": "Simples",
+  "Pro": "Avançado",
+  "Quick toggles": "Atalhos rápidos",
+  "Places": "Lugares",
+  "Simple or Pro view": "Vista simples ou avançada"
 }

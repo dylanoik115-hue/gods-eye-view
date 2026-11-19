@@ -23,6 +23,9 @@ import { createDataLibrary } from '../library/controller.js';
 import { flyToLibraryExtent } from '../library/camera.js';
 import { createLibraryBrowser } from '../ui/libraryBrowser.js';
 import { useDataLibraryStore } from '../ui/stores/dataLibrary.js';
+import { createQuickDock } from '../ui/quickDock.js';
+import { useQuickDockStore } from '../ui/stores/quickDock.js';
+import { findCamera } from '../render/rendererOf.js';
 import { localGeoJsonServices } from './localGeojsonServices.js';
 import { initGevVoiceCommands } from '../voice/gevRealtime.js';
 import { isStoriesOpen } from '../voice/realtimeInputPolicy.js';
@@ -40,6 +43,7 @@ import {
   governorRequestRender,
   holdContinuousRender,
   releaseContinuousRender,
+  setContinuousFrameCap,
 } from '../renderGovernor.js';
 import { entityRecord, readEntityRecord } from '../data/entityRecords.js';
 import { overlayHost } from './layers/overlayHost.js';
@@ -156,6 +160,7 @@ export function createApplicationTools({
     connect: connectDisplay,
   });
   defer(() => geoFileImport?.destroy());
+  let quickDockLibrary = null;
   if (library !== false) {
     // DATA ▸ Library: entries register their layers only when a viewer adds
     // them, after the core catalog is sealed. The browser dialog and the
@@ -181,6 +186,7 @@ export function createApplicationTools({
         ) !== false,
     });
     defer(() => dataLibrary.destroy());
+    quickDockLibrary = dataLibrary;
     // Browse: the owner presents the dialog through the store; LayerPanelsView
     // draws the Browse button and the dialog from it.
     const libraryStore = useDataLibraryStore(applicationPinia());
@@ -210,6 +216,46 @@ export function createApplicationTools({
         delete window.__gevDataLibrary;
     });
   }
+  // Quick Dock: one-tap toggles, Singapore place jumps and Simple/Pro. It
+  // only calls what the panels, HUD and camera already offer.
+  const quickDockStore = useQuickDockStore(applicationPinia());
+  const quickDock = createQuickDock({
+    dataManager,
+    dataLibrary: quickDockLibrary,
+    flyTo: (destination, orientation) =>
+      styleManager.runImmediateNavigation('location', () => {
+        const camera = findCamera(viewer);
+        if (!camera?.flyTo) return false;
+        const reduced =
+          globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+            ?.matches === true;
+        camera.flyTo(destination, { orientation, durationS: reduced ? 0 : 2 });
+        return true;
+      }) !== false,
+    setHudLayout: (layout) => styleManager.setHudLayout(layout),
+    setFrameCap: (fps) => setContinuousFrameCap(fps),
+    isDetectionOn: () =>
+      String(styleManager.getDetectionState?.()?.detectionMode ?? 'OFF') !==
+      'OFF',
+    setDetectionEnabled: (on) => styleManager.setDetection({ enabled: on }),
+    applyModeClass: (mode) =>
+      document.body.classList.toggle('gev-simple', mode === 'simple'),
+    publish: (view) => quickDockStore.publish(view),
+    storage: (() => {
+      try {
+        return globalThis.localStorage ?? null;
+      } catch {
+        return null;
+      }
+    })(),
+  });
+  const quickDockToken = quickDockStore.connect(quickDock.controls);
+  defer(() => {
+    quickDock.destroy();
+    setContinuousFrameCap(0);
+    quickDockStore.detach(quickDockToken);
+    quickDockStore.publish(null);
+  });
   // DATA ▸ Recent Imagery: the box tool claims the pointer like Draw and the
   // panel lives on the right rail, so both belong to the application
   // lifetime. The tileset lets the layer drape while the globe is hidden.

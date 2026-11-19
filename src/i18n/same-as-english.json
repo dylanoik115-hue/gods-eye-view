@@ -295,7 +295,8 @@
     "{n} mm",
     "Route",
     "3D",
-    "KT"
+    "KT",
+    "Taxis"
   ],
   "es": [
     "1 min/s",
@@ -489,7 +490,8 @@
     "{n} min",
     "{n} mm",
     "3D",
-    "KT"
+    "KT",
+    "Taxis"
   ],
   "fr": [
     "1 min/s",
@@ -746,7 +748,8 @@
     "{n} min",
     "{n} mm",
     "3D",
-    "KT"
+    "KT",
+    "Taxis"
   ],
   "it": [
     "1 min/s",

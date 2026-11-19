@@ -4314,5 +4314,11 @@
   "Select a map item to see its details.": "Wähle ein Kartenelement aus, um seine Details zu sehen.",
   "Bilawal on {site}": "Bilawal auf {site}",
   "Bilawal's website": "Bilawals Website",
-  "BACK": "ZURÜCK"
+  "BACK": "ZURÜCK",
+  "Taxis": "Taxis",
+  "Simple": "Einfach",
+  "Pro": "Profi",
+  "Quick toggles": "Schnellschalter",
+  "Places": "Orte",
+  "Simple or Pro view": "Einfache oder Profi-Ansicht"
 }

@@ -4738,5 +4738,11 @@
   "Select a map item to see its details.": "اختر عنصرًا على الخريطة لرؤية تفاصيله.",
   "Bilawal on {site}": "بلال على {site}",
   "Bilawal's website": "موقع بلال الإلكتروني",
-  "BACK": "رجوع"
+  "BACK": "رجوع",
+  "Taxis": "سيارات الأجرة",
+  "Simple": "بسيط",
+  "Pro": "احترافي",
+  "Quick toggles": "مفاتيح سريعة",
+  "Places": "أماكن",
+  "Simple or Pro view": "عرض بسيط أو احترافي"
 }

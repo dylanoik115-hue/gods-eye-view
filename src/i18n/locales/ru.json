@@ -4526,5 +4526,11 @@
   "Select a map item to see its details.": "Выберите объект на карте, чтобы увидеть подробности.",
   "Bilawal on {site}": "Билал на {site}",
   "Bilawal's website": "Сайт Билала",
-  "BACK": "НАЗАД"
+  "BACK": "НАЗАД",
+  "Taxis": "Такси",
+  "Simple": "Просто",
+  "Pro": "Профи",
+  "Quick toggles": "Быстрые переключатели",
+  "Places": "Места",
+  "Simple or Pro view": "Простой или профи-режим"
 }

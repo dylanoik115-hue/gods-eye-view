@@ -57,8 +57,36 @@ let _removeCameraListeners = null;
 let _offHeldChange = null;
 
 /** The loop's rate: the display's while held, IDLE_FRAME_RATE while not. */
+/**
+ * A ceiling on the frame rate, held or idle; 0 is none (the display's own
+ * rate while held). A lighter view (the Quick Dock's Simple mode) sets one so
+ * an animating scene draws at, say, 30 fps rather than a 120 Hz display's.
+ */
+let _frameCap = 0;
+
 function applyRate(held) {
-  _frame?.setTargetFps(held ? 0 : IDLE_FRAME_RATE);
+  const rate = held ? 0 : IDLE_FRAME_RATE;
+  _frame?.setTargetFps(
+    _frameCap > 0 ? (rate > 0 ? Math.min(rate, _frameCap) : _frameCap) : rate,
+  );
+}
+
+/**
+ * Cap the frame rate (0 lifts the cap). Applies at once, whichever mode the
+ * loop is in.
+ * @param {number} fps
+ * @returns {void}
+ */
+export function setContinuousFrameCap(fps) {
+  const next = Number.isFinite(fps) && fps > 0 ? Math.floor(fps) : 0;
+  if (next === _frameCap) return;
+  _frameCap = next;
+  applyRate((_frame?.diagnostics?.().holds?.length ?? 0) > 0);
+}
+
+/** The current cap; 0 when there is none. */
+export function getContinuousFrameCap() {
+  return _frameCap;
 }
 
 /** Debug trail of the most recent one-shot render requests (idle mode only). */
@@ -272,6 +300,7 @@ export function uninstallRenderGovernor(frame) {
 
 /** Test seam: reset module state between unit tests. */
 export function _resetRenderGovernorForTest() {
+  _frameCap = 0;
   _removeCameraListeners?.();
   _removeCameraListeners = null;
   _offHeldChange?.();
