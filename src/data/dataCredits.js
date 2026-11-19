@@ -324,6 +324,15 @@ export const DATA_CREDITS = [
       '<a href="https://eismoinfo.lt/" target="_blank" rel="noopener">Via Lietuva / Eismoinfo</a>; periodically updated images',
   },
   {
+    key: 'singapore-cctv',
+    html:
+      'Expressway camera stills (Singapore): ' +
+      '<a href="https://www.lta.gov.sg/" target="_blank" rel="noopener">Land Transport Authority</a>, via ' +
+      '<a href="https://data.gov.sg/" target="_blank" rel="noopener">data.gov.sg</a> ' +
+      '(<a href="https://data.gov.sg/open-data-licence" target="_blank" rel="noopener">Singapore Open Data Licence v1.0</a>) ' +
+      'or LTA DataMall when configured',
+  },
+  {
     key: 'taiwan-cctv',
     html:
       'Freeway camera stills (Taiwan): ' +

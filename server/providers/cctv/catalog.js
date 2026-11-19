@@ -12,6 +12,7 @@ import { loadLithuaniaSources } from './lithuania.js';
 import { loadOttawaSourcesFromOpenData } from './ottawa.js';
 import { loadQuebecSources, QUEBEC_CAMERA_SOURCE_COUNT } from './quebec.js';
 import { loadTaiwanSources } from './taiwan.js';
+import { loadSingaporeSources } from './singapore.js';
 import { loadWorldCameraSources } from './worldCameras.js';
 import {
   loadAustinSourcesFromOpenData,
@@ -179,6 +180,13 @@ const LIVE_PACKS = [
     name: 'florida',
     enabled: () => envOptIn('CCTV_FLORIDA_ENABLED'),
     load: loadFloridaSourcesFromOpenData,
+  },
+  {
+    // Keyless via data.gov.sg; LTA DataMall when LTA_DATAMALL_ACCOUNT_KEY is
+    // configured. Both currently list the same few LTA cameras.
+    name: 'singapore',
+    enabled: () => envEnabled('CCTV_SINGAPORE_ENABLED'),
+    load: loadSingaporeSources,
   },
   {
     name: 'taiwan',

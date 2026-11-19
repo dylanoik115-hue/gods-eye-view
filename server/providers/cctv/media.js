@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { hashSeed, escapeXml, pinnedCameraUrl } from './normalize.js';
+import { SG_IMAGE_ORIGINS } from './singapore.js';
 import {
   A22_IMAGE_ORIGIN,
   CALGARY_IMAGE_ORIGIN,
@@ -540,6 +541,7 @@ for (const prefix of [
   TRIPCHECK_IMAGE_ORIGIN,
   MLIT_RIVER_IMAGE_ORIGIN,
   ...TAIWAN_HIGHWAY_IMAGE_ORIGINS,
+  ...SG_IMAGE_ORIGINS,
 ]) {
   const host = new URL(prefix).hostname;
   CCTV_PINNED_PREFIXES_BY_HOST.set(host, [
@@ -866,6 +868,7 @@ export async function fetchCctvImageFromUpstream(
     timeoutMs = CCTV_FRAME_FETCH_TIMEOUT_MS,
     maxBytes = CCTV_FRAME_MAX_BODY_BYTES,
     allowMjpeg = false,
+    sniffBinaryJpeg = false,
   } = {},
 ) {
   if (!url || !/^https?:\/\//i.test(url)) return null;
@@ -899,6 +902,25 @@ export async function fetchCctvImageFromUpstream(
       const body = await readCappedResponseBytes(upstream, maxBytes);
       if (!body) return null;
       return { ok: true, body, contentType };
+    }
+    // Some hosts (data.gov.sg) label JPEG stills application/octet-stream.
+    // Opted-in sources accept that type only when the bytes are a JPEG.
+    const essence = parseMediaType(upstreamType)?.essence;
+    if (
+      sniffBinaryJpeg &&
+      (essence === 'application/octet-stream' ||
+        essence === 'binary/octet-stream')
+    ) {
+      const body = await readCappedResponseBytes(upstream, maxBytes);
+      if (
+        !body ||
+        body.length < 3 ||
+        body[0] !== 0xff ||
+        body[1] !== 0xd8 ||
+        body[2] !== 0xff
+      )
+        return null;
+      return { ok: true, body, contentType: 'image/jpeg' };
     }
     if (!allowMjpeg || !cctvLiveMediaType('mjpeg', upstreamType)) {
       try {
