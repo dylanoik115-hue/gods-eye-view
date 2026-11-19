@@ -200,7 +200,7 @@ const SOURCE_KEYS = new Set([
 const DISPLAY_KEYS = new Set([
   'color',
   'label',
-  'labels',
+  'dots',
   'fields',
   'rank',
   'colorBy',
@@ -499,8 +499,8 @@ function checkDisplay(entry, errors) {
     errors.push('display.color must be #rrggbb');
   if (display.label !== undefined && !FIELD_PATTERN.test(display.label))
     errors.push('display.label must be a property name');
-  if (display.labels !== undefined && typeof display.labels !== 'boolean')
-    errors.push('display.labels must be a boolean');
+  if (display.dots !== undefined && typeof display.dots !== 'boolean')
+    errors.push('display.dots must be a boolean');
   if (
     display.fields !== undefined &&
     (!Array.isArray(display.fields) ||

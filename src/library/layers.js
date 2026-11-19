@@ -2,8 +2,8 @@
  * Layer modules for Data Library entries. A dataset renders through the same
  * GeoJSON layer as Datacenters and Dams; tiles drape through the renderer's
  * globe port on whichever imagery host the active map stack offers, as
- * Recent Imagery does; view-bounded datasets and coverage outlines draw
- * through the draw port.
+ * Recent Imagery does; view-bounded datasets, dense live dot feeds and
+ * coverage outlines draw through the draw port.
  */
 import {
   createLocalGeoJsonLayer,
@@ -198,9 +198,7 @@ export function createLibraryDatasetLayer(
       color: entry.display.color || DEFAULT_DATASET_COLOR,
       icon: entry.icon,
       source: entry.provider,
-      // A dense live feed (thousands of unnamed points) sets labels: false
-      // so each dot stays a dot rather than an overlay card.
-      labels: entry.display.labels !== false,
+      labels: true,
       // The pointer input the layer's clicks come through (tests pass one).
       ...(inputFor ? { inputFor } : {}),
       featureColor: colorBy
@@ -1008,6 +1006,162 @@ export function createLibraryViewLayer(
     /** QA/test view of the current load. */
     getDiagnostics() {
       return { loadedKey, count, tooHigh, loading };
+    },
+  };
+}
+
+/** Pixel size of a live dot; the outline adds a pixel round it. */
+const LIVE_DOT_PX = 5;
+/** Past `cacheSeconds`, so each tick finds the cached copy expired. */
+const LIVE_DOT_TICK_SLACK_MS = 2000;
+
+/**
+ * A dense live dataset drawn as dots (`display.dots`): every point a small
+ * dot on the ground, in one draw-port set, loaded whole on enable and again
+ * every `cacheSeconds` while on. No pins, stems or labels: a city's taxis are
+ * thousands of unnamed positions, and the GeoJSON layer's per-record pins and
+ * stems draw a few hundred of them at a time and walk them on every camera
+ * move. Points only; other geometry is not drawn.
+ * @param {object} entry Validated dataset entry with `display.dots`.
+ * @param {{ source: object, onZoom?: Function|null, onRemove?: Function|null, requestRender?: (reason: string) => void, setInterval?: typeof setInterval, clearInterval?: typeof clearInterval }} options
+ */
+export function createLibraryDotsLayer(
+  entry,
+  {
+    source,
+    onZoom = null,
+    onRemove = null,
+    requestRender = () => {},
+    setInterval: every = globalThis.setInterval,
+    clearInterval: stopEvery = globalThis.clearInterval,
+  },
+) {
+  const id = libraryLayerId(entry.id);
+  const color = cssColor(entry.display.color || DEFAULT_DATASET_COLOR) ?? [
+    1, 1, 1, 1,
+  ];
+  const tickMs = entry.source.cacheSeconds * 1000 + LIVE_DOT_TICK_SLACK_MS;
+  let viewer = null;
+  let enabled = false;
+  let set = null;
+  let timer = null;
+  let controller = null;
+  let count = 0;
+  let truncated = false;
+  let loading = false;
+  let error = null;
+  let lastUpdate = null;
+  let extent = coverageExtent(entry);
+
+  const render = () => requestRender(`library-dots:${entry.id}`);
+
+  function dispose() {
+    try {
+      set?.dispose();
+    } catch {
+      /* its scene is already gone */
+    }
+    set = null;
+  }
+
+  function stop() {
+    if (timer !== null) stopEvery(timer);
+    timer = null;
+    controller?.abort();
+    controller = null;
+    loading = false;
+  }
+
+  async function load() {
+    if (!enabled || !viewer || controller) return;
+    const current = new AbortController();
+    controller = current;
+    loading = true;
+    try {
+      const result = await source.loadDataset(entry, {
+        signal: current.signal,
+      });
+      if (!enabled || current.signal.aborted) return;
+      const dots = [];
+      for (const part of localGeojsonParts(result.features))
+        if (part.kind === 'point')
+          dots.push({
+            id: part.id,
+            pos: { lon: part.coordinates[0], lat: part.coordinates[1] },
+            height: 'clampGround',
+            pixelSize: LIVE_DOT_PX,
+            color,
+            outlineColor: [0, 0, 0, 0.6],
+            outlineWidth: 1,
+          });
+      set ??= drawOf(viewer).points({ id: `${id}:dots`, pickable: false });
+      set.set(dots);
+      count = dots.length;
+      truncated = result.truncated;
+      extent = featureExtent(result.features) || extent;
+      error = null;
+      lastUpdate = Date.now();
+    } catch (caught) {
+      if (current.signal.aborted || caught?.name === 'AbortError') return;
+      error = localDatasetError(caught);
+    } finally {
+      if (controller === current) {
+        controller = null;
+        loading = false;
+      }
+      render();
+    }
+  }
+
+  return {
+    id,
+    name: entry.title,
+    icon: entry.icon,
+    source: entry.provider,
+    libraryEntryId: entry.id,
+    updateInterval: 0,
+    statsRefreshInterval: 1000,
+    async init(nextViewer) {
+      viewer = nextViewer;
+    },
+    async update() {},
+    async enable(nextViewer) {
+      viewer = nextViewer || viewer;
+      enabled = true;
+      error = null;
+      registerDynamicCredit(viewer, libraryCredit(entry));
+      if (set) set.show = true;
+      stop();
+      timer = every(() => void load(), tickMs);
+      await load();
+    },
+    async disable() {
+      enabled = false;
+      stop();
+      dispose();
+      count = 0;
+      render();
+    },
+    async destroy() {
+      enabled = false;
+      stop();
+      dispose();
+      viewer = null;
+    },
+    getStats() {
+      if (!enabled) return { count: 0, lastUpdate };
+      const stats = { count, lastUpdate, loading, error };
+      return truncated && !error
+        ? { ...stats, partial: true, acceptedRowCount: count }
+        : stats;
+    },
+    /** Where the dots are, for Zoom to layer. */
+    getExtent: () => extent,
+    getRowControls: () =>
+      libraryRowControls(() => extent, onZoom, onRemove, null),
+    /** QA/test view of the current load. */
+    getDiagnostics() {
+      return { count, loading, ticking: timer !== null };
     },
   };
 }

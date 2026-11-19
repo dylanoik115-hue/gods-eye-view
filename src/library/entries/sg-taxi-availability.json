@@ -18,7 +18,7 @@
   },
   "display": {
     "color": "#f6c343",
-    "labels": false,
+    "dots": true,
     "fields": ["taxi_count", "timestamp"]
   },
   "licence": {

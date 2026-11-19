@@ -20,6 +20,7 @@ import {
 import { createLibrarySource } from './source.js';
 import {
   createLibraryDatasetLayer,
+  createLibraryDotsLayer,
   createLibraryTileLayer,
   createLibraryViewLayer,
 } from './layers.js';
@@ -147,6 +148,13 @@ export function createDataLibrary({
     };
     if (entry.kind === 'dataset' && entry.source.view)
       return createLibraryViewLayer(entry, {
+        source,
+        onZoom,
+        onRemove,
+        requestRender,
+      });
+    if (entry.kind === 'dataset' && entry.display.dots)
+      return createLibraryDotsLayer(entry, {
         source,
         onZoom,
         onRemove,

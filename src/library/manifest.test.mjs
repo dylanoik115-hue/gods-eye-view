@@ -241,10 +241,10 @@ test('aerial tiles may be bounded, kept on top and hide a no-data fill', () => {
   assert.ok(pointErrors.includes('display.noDataColor applies to tiles only'));
 });
 
-test('display.labels is an optional boolean that survives validation', () => {
-  const off = validateLibraryManifest(dataset({ display: { labels: false } }));
-  assert.deepEqual(off.errors, []);
-  assert.equal(off.entry.display.labels, false);
-  const bad = validateLibraryManifest(dataset({ display: { labels: 'no' } }));
-  assert.ok(bad.errors.includes('display.labels must be a boolean'));
+test('display.dots is an optional boolean that survives validation', () => {
+  const dots = validateLibraryManifest(dataset({ display: { dots: true } }));
+  assert.deepEqual(dots.errors, []);
+  assert.equal(dots.entry.display.dots, true);
+  const bad = validateLibraryManifest(dataset({ display: { dots: 'yes' } }));
+  assert.ok(bad.errors.includes('display.dots must be a boolean'));
 });
