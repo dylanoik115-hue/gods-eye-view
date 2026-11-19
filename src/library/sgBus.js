@@ -7,8 +7,12 @@
  * - Every bus the stops in view report a live fix for, as a 3D bus: a
  *   single deck, a taller double deck or a bendy bus as LTA reports it,
  *   coloured by how full it is (seats, standing, limited standing), with a
- *   badge of its service number. Buses glide between 20-second updates, on
- *   the nearest road, facing along it.
+ *   badge of its service number. Between 20-second updates a bus drives
+ *   along its own service's route (LTA BusRoutes: its stops in order, the
+ *   roads between them), never backwards, so it keeps to the roads it runs.
+ * - A bus or stop can be picked or searched for (its Context card: next
+ *   stop and minutes, how full, deck, wheelchair access), and a bus
+ *   followed, its way ahead drawn.
  *
  * Arrivals are asked for the stops nearest where the camera looks, at most
  * ARRIVAL_STOPS a poll; a bus is matched to its last fix by service and
@@ -22,9 +26,16 @@ import {
   findQuery,
 } from '../render/rendererOf.js';
 import { fromDegrees, toLonLatH } from '../geo/ellipsoid.js';
+import { cssColor } from '../render/color.js';
 import { registerDynamicCredit } from '../data/dataCredits.js';
+import { entityRecord, readEntityRecord } from '../data/entityRecords.js';
+import { registerEntityContext } from '../data/contextStore.js';
+import { entityFollowTarget } from '../data/followed.js';
+import { msg, t } from '../i18n/index.js';
 import { libraryLayerId } from './manifest.js';
 import { createRoadSnapper } from './roadSnap.js';
+import { createBusRoutes, isAhead } from './busRoute.js';
+import { placeOn, routeSegment } from './liveTracks.js';
 
 export const SG_BUS_LAYER_ID = libraryLayerId('sg-buses');
 export const SG_BUS_POLL_MS = 20_000;
@@ -44,8 +55,28 @@ const MAX_STOPS_DRAWN = 200;
 const SAME_BUS_M = 60;
 /** A bus moves at most this far between polls. */
 const MATCH_M = 700;
+/**
+ * LTA leaves a bus's position out of a poll now and then (unmonitored for
+ * a moment, or between the stops asked): it is kept this many polls,
+ * standing where it was, to be joined again when it is back; a followed
+ * bus longer.
+ */
+const MAX_MISSED = 3;
+const MAX_MISSED_FOLLOWED = 6;
+/** A missed bus costs this much more to join, per poll missed (metres). */
+const MISSED_PENALTY_M = 100;
 const STILL_M = 8;
 const MODEL_TICK_MS = 100;
+/** A bus's move ends this long after the next poll is due, so it never stands between polls. */
+const ARRIVE_SLACK_MS = 2_500;
+/** Stops along its route a fix is looked for past the bus's last one. */
+const LOOK_AHEAD_STOPS = 8;
+/** Stops ahead of a followed bus asked about each poll, so it stays in the feed. */
+const FOLLOW_STOPS_AHEAD = 8;
+/** A followed bus's route is drawn this many stops ahead. */
+const ROUTE_AHEAD_STOPS = 12;
+/** Off a road's centre line into its left lane. */
+const LANE_OFFSET_M = 1.8;
 const MODEL_MIN_PX = 30;
 /** A double-decker is about 4.4 m tall to a single deck's 3.33 m. */
 const DOUBLE_DECK_HEIGHT = 1.32;
@@ -140,9 +171,23 @@ function metresBetween(a, b) {
   );
 }
 
+/** How full a bus is, in words. */
+const LOAD_WORDS = Object.freeze({
+  SEA: msg('Seats available'),
+  SDA: msg('Standing available'),
+  LSD: msg('Limited standing'),
+});
+/** What a bus is, in words. */
+const DECK_WORDS = Object.freeze({
+  SD: msg('Single deck'),
+  DD: msg('Double deck'),
+  BD: msg('Bendy bus'),
+});
+
 /**
  * Buses from a poll's arrivals: each live fix once (a bus two stops both
- * expect is one bus), with its service, load, deck and destination.
+ * expect is one bus), with its service, load, deck, ends and when each stop
+ * that asked expects it.
  */
 export function busesFromArrivals(stops) {
   const buses = [];
@@ -151,22 +196,27 @@ export function busesFromArrivals(stops) {
       for (const bus of service.buses ?? []) {
         if (!bus.live) continue;
         const fix = { lat: bus.lat, lon: bus.lon };
-        if (
-          buses.some(
-            (other) =>
-              other.service === service.no &&
-              metresBetween(other, fix) < SAME_BUS_M,
-          )
-        )
+        const same = buses.find(
+          (other) =>
+            other.service === service.no &&
+            (!other.dest || !bus.dest || other.dest === bus.dest) &&
+            metresBetween(other, fix) < SAME_BUS_M,
+        );
+        if (same) {
+          same.etas.push({ code: stop.code, eta: bus.eta });
           continue;
+        }
         buses.push({
           service: service.no,
+          operator: service.operator || null,
           lat: bus.lat,
           lon: bus.lon,
           load: bus.load,
           type: bus.type,
           wab: bus.wab,
           dest: bus.dest,
+          origin: bus.origin ?? null,
+          etas: [{ code: stop.code, eta: bus.eta }],
         });
       }
   return buses;
@@ -174,15 +224,21 @@ export function busesFromArrivals(stops) {
 
 /**
  * Match this poll's buses to the last poll's: the nearest unclaimed bus of
- * the same service within MATCH_M. Returns each new bus's previous index or -1.
+ * the same service, heading the same way, within MATCH_M. Returns each new
+ * bus's previous index or -1.
  */
 export function matchBuses(previous, next) {
   const pairs = [];
   next.forEach((bus, i) =>
     previous.forEach((other, j) => {
       if (other.service !== bus.service) return;
+      if (other.dest && bus.dest && other.dest !== bus.dest) return;
+      // A bus missing from the last polls may have gone further; it is
+      // joined after the buses seen last time.
+      const missed = other.missed ?? 0;
       const d = metresBetween(other, bus);
-      if (d <= MATCH_M) pairs.push([d, i, j]);
+      if (d <= Math.min(MATCH_M * (1 + missed), 2_000))
+        pairs.push([d + missed * MISSED_PENALTY_M, i, j]);
     }),
   );
   pairs.sort((a, b) => a[0] - b[0]);
@@ -194,6 +250,32 @@ export function matchBuses(previous, next) {
     taken.add(j);
   }
   return result;
+}
+
+/** Publish a pick/search context (none without a page to hold the store, as in tests). */
+function publishContext(carrier, metadata) {
+  if (typeof window === 'undefined') return;
+  registerEntityContext(carrier, metadata);
+}
+
+/** A segment standing at one point. */
+const standAt = (lat, lon, t) => ({
+  fromLat: lat,
+  fromLon: lon,
+  toLat: lat,
+  toLon: lon,
+  t0: t,
+  t1: t,
+  path: null,
+});
+
+/** A point `m` metres to the left of a course (Singapore drives on the left). */
+function leftOf(lat, lon, courseDeg, m) {
+  const h = courseDeg * DEG;
+  return {
+    lat: lat + (Math.sin(h) * m) / METRES_PER_DEG,
+    lon: lon - (Math.cos(h) * m) / (METRES_PER_DEG * Math.cos(lat * DEG)),
+  };
 }
 
 /**
@@ -223,6 +305,8 @@ export function createSgBusLayer({
   let viewer = null;
   let enabled = false;
   let stops = null;
+  /** Stop code → stop. */
+  const stopIndex = new Map();
   let stopsLoading = null;
   /** Stop code → its last arrivals. */
   const boards = new Map();
@@ -237,10 +321,28 @@ export function createSgBusLayer({
   let error = null;
   let removeMoveEnd = null;
   let moveTimer = null;
-  const sets = { models: null, badges: null, stops: null, boards: null };
+  const sets = { models: null, badges: null, stops: null, boards: null, route: null };
   /** Fleet models by name; undefined until loaded, null where none. */
   const models = {};
   const roads = createRoadSnapper({ loadRoads, isActive: () => enabled });
+  const routes = createBusRoutes({
+    fetchJson: (url) => fetchJson(url),
+    stopAt: (code) => stopIndex.get(code) ?? null,
+    roadRoute: (...args) => roads.route(...args),
+    roadsCover: (lat, lon) => roads.covers(lat, lon),
+    roadsVersion: () => roads.version(),
+    now,
+  });
+  /** What a pick, a search or a follow holds for each bus and stop. */
+  const carriers = new Map();
+  /** Searchable records: live buses (kept up to date in place) and stops. */
+  const busRecords = new Map();
+  const stopRecords = new Map();
+  /** The bus the camera follows, by id. */
+  let followedId = null;
+  let routeShownFor = null;
+  /** Moves along a route, along roads, and straight, last poll (QA). */
+  let moves = { route: 0, road: 0, straight: 0, held: 0 };
   const holdId = 'sg-buses';
   const render = () => requestRender('sg-buses');
 
@@ -274,6 +376,7 @@ export function createSgBusLayer({
     stopsLoading = fetchJson('/api/sg-bus/stops')
       .then((body) => {
         stops = Array.isArray(body?.stops) ? body.stops : [];
+        for (const stop of stops) stopIndex.set(stop.code, stop);
       })
       .catch((caught) => {
         error = caught?.message || String(caught);
@@ -311,6 +414,17 @@ export function createSgBusLayer({
     return found.slice(0, limit).map(([, stop]) => stop);
   }
 
+  /** The stops a followed bus comes to next, so it stays in the feed. */
+  function stopsAhead(bus, limit) {
+    const line = bus?.line;
+    if (!line) return [];
+    const from = (bus.on?.leg ?? 0) + 1;
+    return line.codes
+      .slice(from, from + limit)
+      .map((code) => stopIndex.get(code))
+      .filter(Boolean);
+  }
+
   async function poll() {
     if (!enabled || !viewer || polling) return;
     const seen = views();
@@ -319,7 +433,14 @@ export function createSgBusLayer({
     try {
       await ensureStops();
       const radius = Math.min(3_000, Math.max(600, seen.eye.height * 1.5));
-      const asked = nearestStops(seen.look, radius, ARRIVAL_STOPS);
+      const followed = buses.find((bus) => bus.id === followedId);
+      const ahead = stopsAhead(followed, FOLLOW_STOPS_AHEAD);
+      const asked = [
+        ...ahead,
+        ...nearestStops(seen.look, radius, ARRIVAL_STOPS).filter(
+          (stop) => !ahead.includes(stop),
+        ),
+      ].slice(0, ARRIVAL_STOPS);
       if (!asked.length) return;
       const body = await fetchJson(
         `/api/sg-bus/arrivals?stops=${asked.map((stop) => stop.code).join(',')}`,
@@ -338,56 +459,136 @@ export function createSgBusLayer({
     }
   }
 
-  /** Take a poll's buses: matched ones glide on from where they were. */
+  /**
+   * How a bus moves from where it is drawn to its new fix: along its own
+   * route's line when that is known and the fix is on it (never backwards:
+   * a fix behind it is a stale report, so it stands); else along the roads;
+   * else straight.
+   */
+  function moveFor(before, fresh, t) {
+    const drawn = placeOn(before.seg, t);
+    const line = routes.lineFor(fresh.service, { dest: fresh.dest, origin: fresh.origin });
+    if (line) {
+      const hint = before.line?.codes === line.codes ? before.on : null;
+      const from = routes.project(line, drawn.lat, drawn.lon, {
+        fromLeg: hint ? Math.max(0, hint.leg - 1) : 0,
+        ahead: hint ? 3 : Infinity,
+      });
+      const to = routes.project(line, fresh.lat, fresh.lon, {
+        fromLeg: from ? from.leg : 0,
+        ahead: from ? LOOK_AHEAD_STOPS : Infinity,
+      });
+      if (from && to) {
+        if (!isAhead(from, to)) {
+          moves.held++;
+          return { seg: standAt(from.lat, from.lon, t), line, on: from };
+        }
+        const seg = {
+          fromLat: from.lat,
+          fromLon: from.lon,
+          toLat: to.lat,
+          toLon: to.lon,
+          t0: t,
+          t1: t + SG_BUS_POLL_MS + ARRIVE_SLACK_MS,
+          path: null,
+        };
+        routeSegment(seg, routes.pathBetween(line, from, to));
+        seg.onRoad = Boolean(seg.path);
+        moves.route++;
+        return { seg, line, on: to };
+      }
+      if (to) {
+        // Joining its line: straight onto it, then along it.
+        moves.straight++;
+        return {
+          seg: {
+            fromLat: drawn.lat,
+            fromLon: drawn.lon,
+            toLat: to.lat,
+            toLon: to.lon,
+            t0: t,
+            t1: t + SG_BUS_POLL_MS + ARRIVE_SLACK_MS,
+            path: null,
+          },
+          line,
+          on: to,
+        };
+      }
+    }
+    const seg = {
+      fromLat: drawn.lat,
+      fromLon: drawn.lon,
+      toLat: fresh.lat,
+      toLon: fresh.lon,
+      t0: t,
+      t1: t + SG_BUS_POLL_MS + ARRIVE_SLACK_MS,
+      path: null,
+    };
+    const way =
+      metresBetween(drawn, fresh) >= STILL_M &&
+      roads.covers(drawn.lat, drawn.lon) &&
+      roads.covers(fresh.lat, fresh.lon)
+        ? roads.route(drawn.lat, drawn.lon, fresh.lat, fresh.lon)
+        : null;
+    if (way) {
+      routeSegment(seg, way.points);
+      seg.onRoad = true;
+      moves.road++;
+    } else moves.straight++;
+    return { seg, line, on: null };
+  }
+
+  /** Take a poll's buses: matched ones move on from where they are drawn. */
   function update(fresh) {
     const match = matchBuses(buses, fresh);
-    const t0 = now();
-    const t1 = t0 + SG_BUS_POLL_MS;
+    const t = now();
+    moves = { route: 0, road: 0, straight: 0, held: 0 };
     const kept = new Set();
     const next = fresh.map((bus, i) => {
       const before = match[i] === -1 ? null : buses[match[i]];
-      if (before) kept.add(before);
-      const from = before ? placeOf(before, t0) : bus;
+      if (before) {
+        kept.add(before);
+        const { seg, line, on } = moveFor(before, bus, t);
+        return {
+          ...bus,
+          id: before.id,
+          courseDeg: before.courseDeg,
+          seg,
+          line,
+          on,
+          fromH: undefined,
+          toH: undefined,
+        };
+      }
+      // First seen: on its line when it is near it.
+      const line = routes.lineFor(bus.service, { dest: bus.dest, origin: bus.origin });
+      const on = line ? routes.project(line, bus.lat, bus.lon) : null;
       return {
         ...bus,
-        id: before?.id ?? `b${nextBusId++}`,
-        courseDeg: before?.courseDeg ?? null,
-        segment: {
-          fromLat: from.lat,
-          fromLon: from.lon,
-          toLat: bus.lat,
-          toLon: bus.lon,
-          t0,
-          t1,
-        },
-        fromH: before?.toH ?? undefined,
-        toH: undefined,
+        id: `b${nextBusId++}`,
+        courseDeg: null,
+        seg: standAt(on?.lat ?? bus.lat, on?.lon ?? bus.lon, t),
+        line,
+        on,
       };
     });
-    // A bus the stops asked no longer expect may still be in view: it holds
-    // where it was for a poll, then goes.
-    for (const bus of buses)
-      if (!kept.has(bus) && !bus.stale)
-        next.push({ ...bus, stale: true, segment: { ...bus.segment, t1: t0 } });
+    // A bus the stops asked no longer report holds where it is drawn for a
+    // few polls (it may be back), then goes.
+    for (const bus of buses) {
+      if (kept.has(bus)) continue;
+      const missed = (bus.missed ?? 0) + 1;
+      if (missed > (bus.id === followedId ? MAX_MISSED_FOLLOWED : MAX_MISSED)) continue;
+      const drawn = placeOf(bus, t);
+      next.push({ ...bus, stale: true, missed, seg: standAt(drawn.lat, drawn.lon, t) });
+    }
     buses = next;
+    syncRecords(t);
     if (buses.length) holdRender(holdId);
     else releaseRender(holdId);
   }
 
-  /** Where a bus is at `t` along its segment, with the way it moves. */
-  function placeOf(bus, t) {
-    const s = bus.segment;
-    const span = s.t1 - s.t0;
-    const f = span > 0 ? Math.min(1, Math.max(0, (t - s.t0) / span)) : 1;
-    const lat = s.fromLat + (s.toLat - s.fromLat) * f;
-    const lon = s.fromLon + (s.toLon - s.fromLon) * f;
-    const east = (s.toLon - s.fromLon) * Math.cos(lat * DEG);
-    const north = s.toLat - s.fromLat;
-    const moved = Math.hypot(east, north) * METRES_PER_DEG;
-    const courseDeg =
-      moved >= STILL_M ? (Math.atan2(east, north) / DEG + 360) % 360 : null;
-    return { lat, lon, f, courseDeg };
-  }
+  /** Where a bus is at `t`, with the way it moves. */
+  const placeOf = (bus, t) => placeOn(bus.seg, t);
 
   function sampleGround(near) {
     const query = findQuery(viewer);
@@ -396,8 +597,8 @@ export function createSgBusLayer({
     if (!wanted.length) return;
     for (const bus of wanted) bus.sampling = true;
     const points = wanted.flatMap((bus) => [
-      { lon: bus.segment.fromLon, lat: bus.segment.fromLat },
-      { lon: bus.segment.toLon, lat: bus.segment.toLat },
+      { lon: bus.seg.fromLon, lat: bus.seg.fromLat },
+      { lon: bus.seg.toLon, lat: bus.seg.toLat },
     ]);
     query
       .sampleHeight(points, { against: groundKind() })
@@ -420,6 +621,113 @@ export function createSgBusLayer({
       });
   }
 
+  /** The carrier a pick, a search and a follow share for one bus or stop. */
+  function carrierFor(id) {
+    let carrier = carriers.get(id);
+    if (!carrier) carriers.set(id, (carrier = { id }));
+    return carrier;
+  }
+
+  /** The next stop a bus is due at, of those asked: `{stop, eta}` or null. */
+  function nextStopOf(bus, t) {
+    let best = null;
+    for (const { code, eta } of bus.etas ?? []) {
+      const at = Date.parse(eta);
+      if (!Number.isFinite(at) || at < t - 30_000) continue;
+      if (!best || at < best.at) best = { code, at, eta };
+    }
+    const stop = best && stopIndex.get(best.code);
+    return stop ? { stop, eta: best.eta } : null;
+  }
+
+  /** A bus's title: its service and where it is going. */
+  function busTitle(bus) {
+    const dest = bus.dest && stopIndex.get(bus.dest)?.name;
+    return dest
+      ? t('Bus {service} to {place}', { service: bus.service, place: dest })
+      : t('Bus {service}', { service: bus.service });
+  }
+
+  /** Keep the live buses' records, contexts and pick carriers current. */
+  function syncRecords(at) {
+    const live = new Set();
+    for (const bus of buses) {
+      live.add(bus.id);
+      const place = placeOf(bus, at);
+      const next = nextStopOf(bus, at);
+      const record = busRecords.get(bus.id) ?? {};
+      Object.assign(record, {
+        id: bus.id,
+        // Searching a service number finds its buses.
+        key: bus.service,
+        name: busTitle(bus),
+        service: bus.service,
+        operator: bus.operator || undefined,
+        nextStop: next
+          ? `${next.stop.name} · ${minutesUntil(next.eta, at) ?? ''}`.trim()
+          : undefined,
+        load: bus.load ? t(LOAD_WORDS[bus.load]) : undefined,
+        deck: bus.type ? t(DECK_WORDS[bus.type]) : undefined,
+        wheelchair: bus.wab ? t('Wheelchair accessible') : undefined,
+        from: bus.origin ? stopIndex.get(bus.origin)?.name : undefined,
+        latitude: place.lat,
+        longitude: place.lon,
+      });
+      busRecords.set(bus.id, record);
+      const carrier = carrierFor(bus.id);
+      const accent = SG_BUS_LOADS[bus.load] ?? UNKNOWN_LOAD;
+      Object.assign(entityRecord(carrier), {
+        trackedId: `${SG_BUS_LAYER_ID}:${bus.id}`,
+        labelModel: {
+          title: record.name,
+          details: [record.nextStop, record.load].filter(Boolean),
+          accent,
+        },
+      });
+      publishContext(carrier, {
+        id: bus.id,
+        layerId: SG_BUS_LAYER_ID,
+        layerName: 'Singapore buses (live)', // i18n-ignore: layer name
+        label: record.name,
+        latitude: place.lat,
+        longitude: place.lon,
+        properties: {},
+      });
+    }
+    for (const id of [...busRecords.keys()])
+      if (!live.has(id)) {
+        busRecords.delete(id);
+        if (id !== followedId) carriers.delete(id);
+      }
+  }
+
+  /** A stop's record (made once, its arrivals refreshed). */
+  function stopRecord(stop, at) {
+    let record = stopRecords.get(stop.code);
+    if (!record) {
+      record = {
+        id: stop.code,
+        name: stop.name || t('Bus stop {code}', { code: stop.code }),
+        place: stop.road || undefined,
+        stopCode: stop.code,
+        latitude: stop.lat,
+        longitude: stop.lon,
+      };
+      stopRecords.set(stop.code, record);
+    }
+    const arrivals = boards.get(stop.code);
+    if (arrivals) {
+      const soonest = (arrivals.services ?? [])
+        .map((service) => ({ no: service.no, eta: service.buses[0]?.eta }))
+        .filter((row) => row.eta)
+        .sort((a, b) => Date.parse(a.eta) - Date.parse(b.eta))
+        .slice(0, 6)
+        .map((row) => `${row.no} ${minutesUntil(row.eta, at) ?? ''}`.trim());
+      record.nextBuses = soonest.join(' · ') || undefined;
+    }
+    return record;
+  }
+
   /** Move the buses along their segments: models up close, badges further. */
   function tick() {
     if (!enabled || !viewer || !buses.length) return;
@@ -431,14 +739,27 @@ export function createSgBusLayer({
     const placed = [];
     for (const bus of buses) {
       const place = placeOf(bus, t);
-      const onRoad = roads.snap(place.lat, place.lon, place.courseDeg ?? bus.courseDeg);
-      if (onRoad) {
-        place.lat = onRoad.lat;
-        place.lon = onRoad.lon;
+      if (place.courseDeg !== null && place.f < 1) bus.courseDeg = place.courseDeg;
+      if (bus.seg.onRoad) {
+        // On its route's roads already: in the left lane, facing along it.
+        if (bus.courseDeg !== null) Object.assign(place, leftOf(place.lat, place.lon, bus.courseDeg, LANE_OFFSET_M));
+      } else {
+        const onRoad = roads.snap(place.lat, place.lon, place.courseDeg ?? bus.courseDeg);
+        if (onRoad) {
+          place.lat = onRoad.lat;
+          place.lon = onRoad.lon;
+        }
+        bus.courseDeg = onRoad?.courseDeg ?? place.courseDeg ?? bus.courseDeg;
       }
-      bus.courseDeg = onRoad?.courseDeg ?? place.courseDeg ?? bus.courseDeg ?? 0;
+      bus.courseDeg ??= 0;
+      bus.place = place;
+      const record = busRecords.get(bus.id);
+      if (record) {
+        record.latitude = place.lat;
+        record.longitude = place.lon;
+      }
       const d = Math.hypot(metresBetween(place, eye), eye.height);
-      if (d < BADGE_RANGE_M) placed.push({ bus, place, d });
+      if (d < BADGE_RANGE_M || bus.id === followedId) placed.push({ bus, place, d });
     }
     placed.sort((a, b) => a.d - b.d);
     const near = placed.filter(({ d }) => d < MODEL_RANGE_M).slice(0, MAX_MODELS);
@@ -448,21 +769,20 @@ export function createSgBusLayer({
       bus.toH === undefined
         ? (bus.groundNow ??= groundNow(place))
         : bus.fromH + (bus.toH - bus.fromH) * place.f;
+    for (const entry of placed) entry.bus.ground = groundOf(entry);
     if (models.city_bus) {
-      sets.models ??= draw.models({ id: 'sg-buses:models', pickable: false });
+      sets.models ??= draw.models({ id: 'sg-buses:models', pickable: true });
       sets.models.set(
         near
-          .map((entry) => {
-            const { bus, place } = entry;
-            const ground = groundOf(entry);
-            if (ground === null) return null;
+          .map(({ bus, place }) => {
+            if (bus.ground === null) return null;
             const model =
               (bus.type === 'BD' && models.articulated_bus) || models.city_bus;
             return {
               id: bus.id,
               url: model.url,
               ...(model.gltf ? { gltf: model.gltf } : {}),
-              pos: { lon: place.lon, lat: place.lat, height: ground },
+              pos: { lon: place.lon, lat: place.lat, height: bus.ground },
               height: 'absolute',
               orientation: { heading: (bus.courseDeg + 180) * DEG, pitch: 0, roll: 0 },
               scale: model.scale,
@@ -474,6 +794,7 @@ export function createSgBusLayer({
               colorBlend: { mode: 'mix', amount: 0.55 },
               maskColor: SG_BUS_LOADS[bus.load] ?? UNKNOWN_LOAD,
               displayRange: [0, MODEL_RANGE_M],
+              meta: carrierFor(bus.id),
             };
           })
           .filter(Boolean),
@@ -481,14 +802,13 @@ export function createSgBusLayer({
     }
     sets.badges ??= draw.icons({
       id: 'sg-buses:badges',
-      pickable: false,
+      pickable: true,
       horizonCull: true,
       blend: 'translucent',
     });
     sets.badges.set(
-      placed.map((entry) => {
-        const { bus, place } = entry;
-        const ground = groundOf(entry) ?? 20;
+      placed.map(({ bus, place }) => {
+        const ground = bus.ground ?? 20;
         const badge = badgeImage(bus.service, bus.load);
         const roof = bus.type === 'DD' ? 4.4 : 3.4;
         return {
@@ -499,9 +819,55 @@ export function createSgBusLayer({
           size: badge.size,
           anchor: 'bottom',
           disableDepthTest: Infinity,
+          meta: carrierFor(bus.id),
         };
       }),
     );
+    drawFollowedRoute(t);
+  }
+
+  /** The followed bus's way ahead along its route. */
+  function drawFollowedRoute(t) {
+    const bus = followedId && buses.find((b) => b.id === followedId);
+    const key = bus?.line && bus.on ? `${bus.id}|${bus.line.codes[0]}|${bus.on.leg}|${roads.version()}` : null;
+    if (key === routeShownFor) return;
+    routeShownFor = key;
+    if (!key) {
+      sets.route?.set([]);
+      return;
+    }
+    const last = Math.min(bus.line.codes.length - 1, bus.on.leg + ROUTE_AHEAD_STOPS);
+    const end = { leg: last - 1, f: 1 };
+    const points = routes.pathBetween(bus.line, bus.on, end);
+    if (points.length < 2) return;
+    sets.route ??= drawOf(viewer).lines({ id: 'sg-buses:route', pickable: false });
+    const accent = cssColor(SG_BUS_LOADS[bus.load] ?? '#38bdf8') ?? [0.2, 0.7, 1, 1];
+    // Just above the road at the bus's ground (Singapore is low and flat
+    // enough over a dozen stops), dashed where buildings hide it.
+    const height = (bus.ground ?? 15) + 4;
+    let lengthM = 0;
+    for (let i = 1; i < points.length; i++) lengthM += metresBetween(points[i - 1], points[i]);
+    sets.route.set([
+      {
+        id: 'route',
+        positions: points.map((p) => fromDegrees(p.lon, p.lat, height)),
+        widthPx: 5,
+        mode: '3d',
+        style: {
+          kind: 'flow',
+          color: [accent[0], accent[1], accent[2], 0.9],
+          repeat: Math.max(4, Math.round(lengthM / 40)),
+          duty: 0.7,
+          speed: 0.6,
+        },
+        depthFail: {
+          kind: 'dash',
+          color: [accent[0], accent[1], accent[2], 0.75],
+          length: 14,
+        },
+      },
+    ]);
+    void t;
   }
 
   /** The stops near where the camera looks, with boards up close. */
@@ -517,12 +883,12 @@ export function createSgBusLayer({
     };
     sets.stops ??= draw.icons({
       id: 'sg-buses:stops',
-      pickable: false,
+      pickable: true,
       horizonCull: true,
     });
     sets.boards ??= draw.icons({
       id: 'sg-buses:boards',
-      pickable: false,
+      pickable: true,
       horizonCull: true,
       blend: 'translucent',
     });
@@ -530,6 +896,21 @@ export function createSgBusLayer({
     const placed = near
       .map((stop) => ({ stop, ground: height(stop) }))
       .filter(({ ground }) => ground !== null);
+    const stopCarrier = (stop) => {
+      const carrier = carrierFor(`stop:${stop.code}`);
+      const record = stopRecord(stop, t);
+      if (!readEntityRecord(carrier)?.contextId)
+        publishContext(carrier, {
+          id: stop.code,
+          layerId: SG_BUS_LAYER_ID,
+          layerName: 'Singapore buses (live)', // i18n-ignore: layer name
+          label: record.name,
+          latitude: stop.lat,
+          longitude: stop.lon,
+          properties: {},
+        });
+      return carrier;
+    };
     sets.stops.set(
       placed.map(({ stop, ground }) => ({
         id: stop.code,
@@ -538,6 +919,7 @@ export function createSgBusLayer({
         image: STOP_IMAGE,
         size: [14, 14],
         displayRange: [0, STOP_RANGE_M],
+        meta: stopCarrier(stop),
       })),
     );
     sets.boards.set(
@@ -556,9 +938,51 @@ export function createSgBusLayer({
             anchor: 'bottom',
             displayRange: [0, BOARD_RANGE_M],
             disableDepthTest: Infinity,
+            meta: stopCarrier(stop),
           };
         }),
     );
+  }
+
+  /** Follow a live bus with the camera; false when there is no such bus. */
+  function followItem(id) {
+    const bus = buses.find((b) => b.id === id);
+    const camera = findCamera(viewer);
+    if (!bus || !camera?.follow) return false;
+    followedId = id;
+    routeShownFor = null;
+    const carrier = carrierFor(id);
+    const position = () => {
+      const current = buses.find((b) => b.id === id) ?? bus;
+      const place = current.place ?? placeOf(current, now());
+      return fromDegrees(place.lon, place.lat, (current.ground ?? 15) + 3);
+    };
+    entityRecord(carrier).displayPosition = position;
+    camera.follow(
+      entityFollowTarget(carrier, {
+        key: `${SG_BUS_LAYER_ID}:${id}`,
+        position,
+        frame: 'enu',
+        viewFrom: { x: 0, y: -230, z: 170 },
+        minRange: 40,
+        transitionS: 1.5,
+      }),
+    );
+    // Ask about the stops it comes to next straight away.
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => void poll(), 300);
+    return true;
+  }
+
+  /** Stop following (the card closed, or the person let go). */
+  function stopFollowing() {
+    if (!followedId) return;
+    const key = `${SG_BUS_LAYER_ID}:${followedId}`;
+    followedId = null;
+    routeShownFor = null;
+    sets.route?.set([]);
+    const camera = findCamera(viewer);
+    if (camera?.followed?.key === key) camera.follow(null);
   }
 
   function disposeSets() {
@@ -601,7 +1025,14 @@ export function createSgBusLayer({
       stop();
       await loadModels();
       pollTimer = every(() => void poll(), SG_BUS_POLL_MS);
-      tickTimer = every(tick, MODEL_TICK_MS);
+      // One bad bus never freezes the rest: a tick that throws is reported.
+      tickTimer = every(() => {
+        try {
+          tick();
+        } catch (caught) {
+          error = caught?.message || String(caught);
+        }
+      }, MODEL_TICK_MS);
       // A new view asks for its own stops once the camera settles.
       removeMoveEnd =
         findCamera(viewer)?.on?.('moveEnd', () => {
@@ -611,20 +1042,24 @@ export function createSgBusLayer({
       await poll();
     },
     async disable() {
+      stopFollowing();
       enabled = false;
       stop();
       disposeSets();
       buses = [];
+      busRecords.clear();
       boards.clear();
       roads.clear();
       releaseRender(holdId);
       render();
     },
     async destroy() {
+      stopFollowing();
       enabled = false;
       stop();
       disposeSets();
       buses = [];
+      busRecords.clear();
       releaseRender(holdId);
       viewer = null;
     },
@@ -638,6 +1073,38 @@ export function createSgBusLayer({
       };
     },
     getRowControls: () => [],
+    /**
+     * Live buses and every bus stop, for search and the Context card: a bus
+     * by its service number or where it goes, a stop by its name, road or
+     * five-digit code.
+     */
+    getAnalystRecords(maxCount = Infinity) {
+      const t = now();
+      const out = [...busRecords.values()];
+      for (const stop of stops ?? []) {
+        if (out.length >= maxCount) break;
+        out.push(stopRecord(stop, t));
+      }
+      return out.slice(0, maxCount);
+    },
+    /** The stops list (loaded on first use), for searches that need it. */
+    async loadStops() {
+      await ensureStops();
+      return stops ?? [];
+    },
+    /** A stop's record (the same object its card refreshes from), or null. */
+    stopRecordFor(code) {
+      const stop = stopIndex.get(code);
+      return stop ? stopRecord(stop, now()) : null;
+    },
+    /** The live buses of a service, as records. */
+    liveBuses: (service) =>
+      [...busRecords.values()].filter((record) => record.service === service),
+    /** Whether an item of this layer is a bus (followed when picked). */
+    followsOnSelect: (id) => busRecords.has(id),
+    followItem,
+    /** Let go of the followed bus (the Context card's close). */
+    stopTracking: () => stopFollowing(),
     /** QA/test view. */
     getDiagnostics() {
       return {
@@ -645,6 +1112,11 @@ export function createSgBusLayer({
         buses: buses.length,
         boards: boards.size,
         models: Boolean(models.city_bus),
+        moves,
+        routes: routes.states(),
+        legs: routes.legCount,
+        followed: followedId,
+        roads: roads.ready(),
       };
     },
   };

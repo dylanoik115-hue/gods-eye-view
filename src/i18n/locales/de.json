@@ -4324,5 +4324,22 @@
   "Photo": "Foto",
   "Flat": "Flach",
   "Map style": "Kartenstil",
-  "Buses": "Busse"
+  "Buses": "Busse",
+  "bus": "Bus",
+  "Next stop": "Nächste Haltestelle",
+  "Next buses": "Nächste Busse",
+  "Stop code": "Haltestellennummer",
+  "Service": "Linie",
+  "Bus type": "Bustyp",
+  "Access": "Zugang",
+  "Seats available": "Sitzplätze frei",
+  "Standing available": "Stehplätze frei",
+  "Limited standing": "Wenige Stehplätze",
+  "Single deck": "Eindecker",
+  "Double deck": "Doppeldecker",
+  "Bendy bus": "Gelenkbus",
+  "Bus {service} to {place}": "Bus {service} nach {place}",
+  "Bus {service}": "Bus {service}",
+  "Wheelchair accessible": "Rollstuhlgerecht",
+  "Bus stop {code}": "Bushaltestelle {code}"
 }

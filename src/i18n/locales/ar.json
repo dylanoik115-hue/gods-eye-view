@@ -4748,5 +4748,22 @@
   "Photo": "صور",
   "Flat": "مسطّح",
   "Map style": "نمط الخريطة",
-  "Buses": "الحافلات"
+  "Buses": "الحافلات",
+  "bus": "حافلة",
+  "Next stop": "المحطة التالية",
+  "Next buses": "الحافلات القادمة",
+  "Stop code": "رمز المحطة",
+  "Service": "الخط",
+  "Bus type": "نوع الحافلة",
+  "Access": "سهولة الوصول",
+  "Seats available": "مقاعد متاحة",
+  "Standing available": "أماكن وقوف متاحة",
+  "Limited standing": "أماكن وقوف محدودة",
+  "Single deck": "طابق واحد",
+  "Double deck": "طابقان",
+  "Bendy bus": "حافلة مفصلية",
+  "Bus {service} to {place}": "الحافلة {service} إلى {place}",
+  "Bus {service}": "الحافلة {service}",
+  "Wheelchair accessible": "مهيأة للكراسي المتحركة",
+  "Bus stop {code}": "محطة الحافلات {code}"
 }

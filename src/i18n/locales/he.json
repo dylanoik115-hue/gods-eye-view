@@ -4430,5 +4430,22 @@
   "Photo": "צילום",
   "Flat": "שטוח",
   "Map style": "סגנון מפה",
-  "Buses": "אוטובוסים"
+  "Buses": "אוטובוסים",
+  "bus": "אוטובוס",
+  "Next stop": "התחנה הבאה",
+  "Next buses": "האוטובוסים הבאים",
+  "Stop code": "קוד תחנה",
+  "Service": "קו",
+  "Bus type": "סוג אוטובוס",
+  "Access": "נגישות",
+  "Seats available": "יש מקומות ישיבה",
+  "Standing available": "יש מקומות עמידה",
+  "Limited standing": "מקומות עמידה מעטים",
+  "Single deck": "קומה אחת",
+  "Double deck": "דו־קומתי",
+  "Bendy bus": "אוטובוס מפרקי",
+  "Bus {service} to {place}": "אוטובוס {service} ל{place}",
+  "Bus {service}": "אוטובוס {service}",
+  "Wheelchair accessible": "נגיש לכיסאות גלגלים",
+  "Bus stop {code}": "תחנת אוטובוס {code}"
 }

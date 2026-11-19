@@ -152,7 +152,7 @@ export function legOf(seg, i) {
  */
 export function placeOn(seg, t) {
   const f = progress(seg, t);
-  if (seg.path) {
+  if (seg.path?.points?.length >= 2) {
     const { points, cum, total } = seg.path;
     const s = f * total;
     const i = legIndex(seg, t);
@@ -175,9 +175,12 @@ export function placeOn(seg, t) {
   };
 }
 
-/** Put a segment on a road route (points from its start to its fix). */
+/**
+ * Put a segment on a road route (points from its start to its fix). A route
+ * of one point (or none) is no route: the segment stays straight.
+ */
 export function routeSegment(seg, points) {
-  seg.path = measured(points);
+  seg.path = Array.isArray(points) && points.length >= 2 ? measured(points) : null;
   return seg;
 }
 

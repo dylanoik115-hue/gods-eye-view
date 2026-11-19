@@ -4218,5 +4218,22 @@
   "Photo": "照片",
   "Flat": "平面",
   "Map style": "地圖樣式",
-  "Buses": "公交車"
+  "Buses": "公交車",
+  "bus": "公交車",
+  "Next stop": "下一站",
+  "Next buses": "即將到站",
+  "Stop code": "站點編號",
+  "Service": "線路",
+  "Bus type": "車型",
+  "Access": "無障礙",
+  "Seats available": "有座位",
+  "Standing available": "可站立",
+  "Limited standing": "站位有限",
+  "Single deck": "單層",
+  "Double deck": "雙層",
+  "Bendy bus": "鉸接巴士",
+  "Bus {service} to {place}": "{service}路開往{place}",
+  "Bus {service}": "{service}路公交車",
+  "Wheelchair accessible": "輪椅可用",
+  "Bus stop {code}": "公交站 {code}"
 }

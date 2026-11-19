@@ -24,6 +24,8 @@ const FRAME_RANGE = Object.freeze({
   storm: 1_500_000,
   fire: 20_000,
   'fire perimeter': 40_000,
+  // A bus or bus stop, close enough to see it and the street.
+  bus: 450,
 });
 const DEFAULT_RANGE = 8_000;
 /**
@@ -111,7 +113,22 @@ export function installEntityContext({
     );
   }
 
+  /** A layer that follows its own items with the camera (`followItem`). */
+  const ownFollower = (card) => {
+    const module = getDataManager()?.layers?.get?.(card?.layerId)?.module;
+    return typeof module?.followItem === 'function' ? module : null;
+  };
+
   function follow(card) {
+    const own = !FOLLOWABLE.has(card.layerId) && ownFollower(card);
+    if (own) {
+      try {
+        if (own.followItem(card.identity?.id)) return;
+      } catch {
+        // The item went away meanwhile: fly to where it was instead.
+      }
+      return flyTo(card);
+    }
     const run = omnibar.runner;
     if (!run || !FOLLOWABLE.has(card.layerId)) return flyTo(card);
     Promise.resolve(
@@ -206,7 +223,12 @@ export function installEntityContext({
     cockpit,
     canCockpit: (card) =>
       Boolean(omnibar.runner) && COCKPIT_LAYERS.has(card?.layerId),
-    canFollow: (card) => FOLLOWABLE.has(card?.layerId),
+    canFollow: (card) =>
+      FOLLOWABLE.has(card?.layerId) ||
+      Boolean(ownFollower(card)?.followsOnSelect?.(card?.identity?.id)),
+    // Layers that follow their own items say which follow once picked.
+    followsOnSelect: (card) =>
+      Boolean(ownFollower(card)?.followsOnSelect?.(card?.identity?.id)),
     // Where the camera is, so a search prefers what is close by.
     here: () => {
       const pose = camera()?.pose();

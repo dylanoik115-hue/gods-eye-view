@@ -4430,5 +4430,22 @@
   "Photo": "Photo",
   "Flat": "Plat",
   "Map style": "Style de carte",
-  "Buses": "Bus"
+  "Buses": "Bus",
+  "bus": "bus",
+  "Next stop": "Prochain arrêt",
+  "Next buses": "Prochains bus",
+  "Stop code": "Code d'arrêt",
+  "Service": "Ligne",
+  "Bus type": "Type de bus",
+  "Access": "Accès",
+  "Seats available": "Places assises disponibles",
+  "Standing available": "Places debout disponibles",
+  "Limited standing": "Places debout limitées",
+  "Single deck": "Simple étage",
+  "Double deck": "Impériale",
+  "Bendy bus": "Bus articulé",
+  "Bus {service} to {place}": "Bus {service} vers {place}",
+  "Bus {service}": "Bus {service}",
+  "Wheelchair accessible": "Accessible en fauteuil roulant",
+  "Bus stop {code}": "Arrêt de bus {code}"
 }

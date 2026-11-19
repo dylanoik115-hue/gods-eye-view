@@ -26,7 +26,11 @@ import { useDataLibraryStore } from '../ui/stores/dataLibrary.js';
 import { createQuickDock } from '../ui/quickDock.js';
 import { fleetModelSpec, loadFleetModelSet } from '../data/fleetModels.js';
 import { createOpenFreeMapSource } from '../sources/openFreeMap.js';
-import { createSgBusLayer } from '../library/sgBus.js';
+import { SG_BUS_LAYER_ID, createSgBusLayer } from '../library/sgBus.js';
+import { createTransitSearch } from '../library/sgTransitSearch.js';
+import { registerDynamicCredit } from '../data/dataCredits.js';
+
+import { useOmnibarStore } from '../ui/stores/omnibar.js';
 import { useQuickDockStore } from '../ui/stores/quickDock.js';
 import { findCamera } from '../render/rendererOf.js';
 import { localGeoJsonServices } from './localGeojsonServices.js';
@@ -50,6 +54,12 @@ import {
 } from '../renderGovernor.js';
 import { entityRecord, readEntityRecord } from '../data/entityRecords.js';
 import { overlayHost } from './layers/overlayHost.js';
+
+/** OneMap's search, credited while its places show in the omnibar. */
+const ONEMAP_CREDIT = Object.freeze({
+  key: 'onemap',
+  html: 'Places: OneMap © Singapore Land Authority', // i18n-ignore: provider credit
+});
 
 /**
  * Attach scene tools, rendering listeners and the application debug handle.
@@ -251,9 +261,10 @@ export function createApplicationTools({
     const spec = fleetModelSpec(set, name, set.catalog[name].length);
     return { url: spec.url, gltf, scale: spec.scale, clearanceM: spec.clearanceM };
   };
+  let sgBuses = null;
   if (dataManager.registrationsFinalized && !dataManager.layers.has('lib-sg-buses')) {
     dataManager.registerLibraryLayer(
-      createSgBusLayer({
+      (sgBuses = createSgBusLayer({
         requestRender: governorRequestRender,
         holdRender: (ownerId) => holdContinuousRender(ownerId),
         releaseRender: (ownerId) => releaseContinuousRender(ownerId),
@@ -264,8 +275,27 @@ export function createApplicationTools({
           })).fetchBounds(box, { zoom: 14, signal });
           return tiles.flatMap((tile) => tile.roads ?? []);
         },
-      }),
+      })),
     );
+  }
+  // The omnibar also finds Singapore's bus stops and buses, and OneMap's
+  // places and postcodes ("bus stops near ion orchard", "238801", "bus 190").
+  if (sgBuses) {
+    const transit = createTransitSearch({
+      layerId: SG_BUS_LAYER_ID,
+      layerName: 'Singapore buses (live)', // i18n-ignore: layer name
+      loadStops: () => sgBuses.loadStops(),
+      stopRecord: (code) => sgBuses.stopRecordFor(code),
+      liveBuses: (service) => sgBuses.liveBuses(service),
+    });
+    const omnibarStore = useOmnibarStore(applicationPinia());
+    omnibarStore.connectExtraSearch(async (text, options) => {
+      const found = await transit.search(text, options);
+      // OneMap's places are credited while shown.
+      if (found.places.length) registerDynamicCredit(viewer, ONEMAP_CREDIT);
+      return found;
+    });
+    defer(() => omnibarStore.connectExtraSearch(null));
   }
   // Quick Dock: one-tap toggles, Singapore place jumps and Simple/Pro. It
   // only calls what the panels, HUD and camera already offer.

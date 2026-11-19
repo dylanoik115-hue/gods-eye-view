@@ -96,6 +96,7 @@ export function createRoadSnapper({
   let cells = null;
   let graph = null;
   let around = null;
+  let version = 0;
   let loading = null;
 
   /** Load roads round the eye when it has moved far from the last load. */
@@ -123,6 +124,7 @@ export function createRoadSnapper({
         graph = buildRoadGraph(roads || []);
         cells = indexRoads(roads || [], graph.nodeAt);
         around = here;
+        version++;
       })
       .catch(() => {
         // Tried again once the eye moves on.
@@ -262,5 +264,7 @@ export function createRoadSnapper({
     },
     /** Whether roads are loaded (tests). */
     ready: () => cells !== null,
+    /** Goes up each time other roads are loaded. */
+    version: () => version,
   };
 }

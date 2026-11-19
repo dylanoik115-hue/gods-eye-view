@@ -4536,5 +4536,22 @@
   "Photo": "Фото",
   "Flat": "Пласка",
   "Map style": "Стиль мапи",
-  "Buses": "Автобуси"
+  "Buses": "Автобуси",
+  "bus": "автобус",
+  "Next stop": "Наступна зупинка",
+  "Next buses": "Найближчі автобуси",
+  "Stop code": "Код зупинки",
+  "Service": "Маршрут",
+  "Bus type": "Тип автобуса",
+  "Access": "Доступність",
+  "Seats available": "Є сидячі місця",
+  "Standing available": "Є стоячі місця",
+  "Limited standing": "Мало стоячих місць",
+  "Single deck": "Одноповерховий",
+  "Double deck": "Двоповерховий",
+  "Bendy bus": "Зчленований автобус",
+  "Bus {service} to {place}": "Автобус {service} до {place}",
+  "Bus {service}": "Автобус {service}",
+  "Wheelchair accessible": "Доступний для візків",
+  "Bus stop {code}": "Автобусна зупинка {code}"
 }

@@ -4218,5 +4218,22 @@
   "Photo": "写真",
   "Flat": "フラット",
   "Map style": "地図スタイル",
-  "Buses": "バス"
+  "Buses": "バス",
+  "bus": "バス",
+  "Next stop": "次の停留所",
+  "Next buses": "次のバス",
+  "Stop code": "停留所コード",
+  "Service": "系統",
+  "Bus type": "車両タイプ",
+  "Access": "アクセス",
+  "Seats available": "座席あり",
+  "Standing available": "立席あり",
+  "Limited standing": "立席わずか",
+  "Single deck": "平屋",
+  "Double deck": "2階建て",
+  "Bendy bus": "連節バス",
+  "Bus {service} to {place}": "{service}番バス {place}行き",
+  "Bus {service}": "{service}番バス",
+  "Wheelchair accessible": "車いす対応",
+  "Bus stop {code}": "バス停 {code}"
 }

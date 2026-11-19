@@ -4536,5 +4536,22 @@
   "Photo": "Фото",
   "Flat": "Плоская",
   "Map style": "Стиль карты",
-  "Buses": "Автобусы"
+  "Buses": "Автобусы",
+  "bus": "автобус",
+  "Next stop": "Следующая остановка",
+  "Next buses": "Ближайшие автобусы",
+  "Stop code": "Код остановки",
+  "Service": "Маршрут",
+  "Bus type": "Тип автобуса",
+  "Access": "Доступность",
+  "Seats available": "Есть сидячие места",
+  "Standing available": "Есть стоячие места",
+  "Limited standing": "Мало стоячих мест",
+  "Single deck": "Одноэтажный",
+  "Double deck": "Двухэтажный",
+  "Bendy bus": "Сочленённый автобус",
+  "Bus {service} to {place}": "Автобус {service} до {place}",
+  "Bus {service}": "Автобус {service}",
+  "Wheelchair accessible": "Доступен для инвалидных колясок",
+  "Bus stop {code}": "Автобусная остановка {code}"
 }

@@ -4430,5 +4430,22 @@
   "Photo": "Foto",
   "Flat": "Plano",
   "Map style": "Estilo do mapa",
-  "Buses": "Ônibus"
+  "Buses": "Ônibus",
+  "bus": "ônibus",
+  "Next stop": "Próxima parada",
+  "Next buses": "Próximos ônibus",
+  "Stop code": "Código da parada",
+  "Service": "Linha",
+  "Bus type": "Tipo de ônibus",
+  "Access": "Acesso",
+  "Seats available": "Assentos livres",
+  "Standing available": "Lugares em pé",
+  "Limited standing": "Poucos lugares em pé",
+  "Single deck": "Um andar",
+  "Double deck": "Dois andares",
+  "Bendy bus": "Ônibus articulado",
+  "Bus {service} to {place}": "Ônibus {service} para {place}",
+  "Bus {service}": "Ônibus {service}",
+  "Wheelchair accessible": "Acessível para cadeira de rodas",
+  "Bus stop {code}": "Parada de ônibus {code}"
 }

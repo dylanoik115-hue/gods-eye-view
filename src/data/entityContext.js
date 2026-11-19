@@ -45,6 +45,13 @@ const KINDS = Object.freeze({
     headline: ['altitudeM', 'speedMps'],
   },
   'rocket-launches': { kind: msg('launch'), icon: 'rocket_launch' },
+  // Singapore's live buses and their stops (src/library/sgBus.js).
+  'lib-sg-buses': {
+    kind: msg('bus'),
+    icon: 'directions_bus',
+    moving: true,
+    headline: ['nextStop', 'nextBuses', 'load'],
+  },
   'local-firms': {
     kind: msg('fire'),
     icon: 'local_fire_department',
@@ -223,6 +230,12 @@ const FACT_ORDER = [
 
 /** Plain labels for record fields. Unlisted fields are spelled out. */
 const FACT_LABELS = Object.freeze({
+  nextStop: msg('Next stop'),
+  nextBuses: msg('Next buses'),
+  stopCode: msg('Stop code'),
+  service: msg('Service'),
+  deck: msg('Bus type'),
+  wheelchair: msg('Access'),
   callsign: msg('Callsign'),
   registration: msg('Registration'),
   operator: msg('Operator'),

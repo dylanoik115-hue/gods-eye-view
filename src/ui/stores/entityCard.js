@@ -267,7 +267,8 @@ export const useEntityCardStore = defineStore('gev-entity-card', () => {
     const current = card.value;
     const followNow =
       autoFollow &&
-      AUTO_FOLLOW.has(current?.layerId) &&
+      (AUTO_FOLLOW.has(current?.layerId) ||
+        Boolean(shell.value?.followsOnSelect?.(current))) &&
       shell.value?.canFollow?.(current);
     if (followNow) {
       // Tracking can announce the craft again; following what is already

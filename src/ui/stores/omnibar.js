@@ -32,5 +32,17 @@ export const useOmnibarStore = defineStore('gev-omnibar', () => {
     runner.value = next ? markRaw(next) : null;
   }
 
-  return { controls, connect, runner, connectRunner };
+  /**
+   * An extra search the shell may connect, `(text, {signal, here}) →
+   * Promise<{places, entities}>`: places shown as place rows and items as
+   * entity rows beside the omnibar's own (Singapore's bus stops and buses).
+   */
+  const extraSearch = shallowRef(null);
+
+  /** @param {?Function} next The search, or null to disconnect. */
+  function connectExtraSearch(next) {
+    extraSearch.value = next ? markRaw(next) : null;
+  }
+
+  return { controls, connect, runner, connectRunner, extraSearch, connectExtraSearch };
 });

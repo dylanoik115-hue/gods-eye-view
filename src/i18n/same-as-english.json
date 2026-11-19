@@ -296,7 +296,8 @@
     "Route",
     "3D",
     "KT",
-    "Taxis"
+    "Taxis",
+    "Bus {service}"
   ],
   "es": [
     "1 min/s",
@@ -750,7 +751,9 @@
     "3D",
     "KT",
     "Taxis",
-    "Photo"
+    "Photo",
+    "bus",
+    "Bus {service}"
   ],
   "it": [
     "1 min/s",

@@ -20,7 +20,7 @@ import { useVoiceStore } from '../../stores/voice.js';
 // One field for places, layers and questions. Places run through the location
 // controls, layers through the shell's omnibar actions, and anything else can
 // go to GEV's typed chat. The mic starts voice, as the dock's button does.
-const { controls, runner } = storeToRefs(useOmnibarStore());
+const { controls, runner, extraSearch } = storeToRefs(useOmnibarStore());
 
 // A bundled city in the shape the place chips use, keyed by its Wikidata id
 // (namesakes are common). Showing one credits the Wikidata packs (once; the
@@ -163,6 +163,37 @@ watch(query, (value) => {
 onBeforeUnmount(() => {
   clearTimeout(placesTimer);
   placesAbort?.abort();
+});
+
+// The shell's extra search (Singapore's bus stops, buses and OneMap places),
+// asked as the text settles, its answer kept for the text it was for.
+const extra = ref({ text: '', places: [], entities: [] });
+let extraAbort = null;
+let extraTimer = null;
+watch(query, (value) => {
+  const text = value.trim();
+  clearTimeout(extraTimer);
+  extraAbort?.abort();
+  const searchMore = extraSearch.value;
+  if (!searchMore || voiceOn.value || text.length < 2) {
+    extra.value = { text: '', places: [], entities: [] };
+    return;
+  }
+  extraTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    extraAbort = controller;
+    try {
+      const found = await searchMore(text, { signal: controller.signal, here: entityCard.view?.center ?? null });
+      if (controller.signal.aborted) return;
+      extra.value = { text, places: found?.places ?? [], entities: found?.entities ?? [], lead: Boolean(found?.lead) };
+    } catch {
+      if (!controller.signal.aborted) extra.value = { text: '', places: [], entities: [] };
+    }
+  }, 220);
+});
+onBeforeUnmount(() => {
+  clearTimeout(extraTimer);
+  extraAbort?.abort();
 });
 
 // ── Place strip ──────────────────────────────────────────────────────
@@ -516,15 +547,36 @@ watch(
 const built = computed(() => {
   const text = query.value.trim();
   const card = selected.value;
-  return reader.value.rows(text, {
-    places: placesFor.value === text ? places.value : [],
-    entities: (needle, options) => entityCard.search(needle, options),
+  const more = extra.value.text === text ? extra.value : { places: [], entities: [] };
+  const read = reader.value.rows(text, {
+    places: [...more.places, ...(placesFor.value === text ? places.value : [])].slice(0, 4),
+    entities: (needle, options) => {
+      const own = entityCard.search(needle, { ...options, limit: Math.max(1, (options?.limit ?? 3) - Math.min(2, more.entities.length)) });
+      const keys = new Set(more.entities.map((found) => found.key));
+      return [...more.entities, ...own.filter((found) => !keys.has(found.key))];
+    },
     selection: card
       ? { title: card.title, layerName: card.layerName, canFollow: entityCard.canFollow(), canCockpit: entityCard.canCockpit() }
       : null,
     viewPlace: viewPlace.value,
     counted: text ? countQuery.value : null,
   });
+  // A line the extra search reads as its own ("bus 190", "stops near ion
+  // orchard") leads with its items, the first of them Enter's default, even
+  // where the omnibar reads a command into it ("track bus 190").
+  if (!more.lead || !more.entities.length) return read;
+  const own = more.entities.map((found) => ({
+    key: `entity:${found.key}`,
+    kind: 'entity',
+    icon: found.icon,
+    identity: found.identity,
+    exact: false,
+    label: found.title,
+    hint: found.layerName,
+  }));
+  const keys = new Set(own.map((row) => row.key));
+  const rest = read.rows.filter((row) => !keys.has(row.key) && !(row.kind === 'plan' && row.steps?.some?.((step) => step.kind === 'follow')));
+  return { rows: [...own, ...rest], defaultIndex: 0 };
 });
 const items = computed(() => built.value.rows);
 
@@ -864,7 +916,13 @@ async function choose(item, { viaKey = false } = {}) {
       // A layer that is no longer there cannot be switched.
       if (!live) throw new Error();
       if (Boolean(live.enabled) !== item.enabled && (await controls.value.setLayer(item.id, item.enabled)) === false) throw new Error();
-    } else if (item.kind === 'entity') entityCard.select(item.identity, { fly: true });
+    } else if (item.kind === 'entity') {
+      // An item of a layer that is off (a bus stop found by name) turns it on.
+      const layerId = item.identity?.layerId;
+      const live = item.identity?.enableLayer && controls.value?.layers().find((layer) => layer.id === layerId);
+      if (live && !live.enabled) await controls.value.setLayer(layerId, true);
+      entityCard.select(item.identity, { fly: true });
+    }
     else if (item.kind === 'plan') await runPlan(item.steps, current);
     else if (item.kind === 'mic') {
       // No voice connected: the row fails rather than passing for done.

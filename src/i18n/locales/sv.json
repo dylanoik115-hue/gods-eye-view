@@ -4324,5 +4324,22 @@
   "Photo": "Foto",
   "Flat": "Platt",
   "Map style": "Kartstil",
-  "Buses": "Bussar"
+  "Buses": "Bussar",
+  "bus": "buss",
+  "Next stop": "Nästa hållplats",
+  "Next buses": "Nästa bussar",
+  "Stop code": "Hållplatskod",
+  "Service": "Linje",
+  "Bus type": "Busstyp",
+  "Access": "Tillgänglighet",
+  "Seats available": "Sittplatser lediga",
+  "Standing available": "Ståplatser lediga",
+  "Limited standing": "Få ståplatser",
+  "Single deck": "Enplansbuss",
+  "Double deck": "Dubbeldäckare",
+  "Bendy bus": "Ledbuss",
+  "Bus {service} to {place}": "Buss {service} mot {place}",
+  "Bus {service}": "Buss {service}",
+  "Wheelchair accessible": "Rullstolsanpassad",
+  "Bus stop {code}": "Busshållplats {code}"
 }

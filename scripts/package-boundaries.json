@@ -5309,6 +5309,8 @@
       "src/library/roadSnap.js",
       "src/library/roadRoute.js",
       "src/library/liveTracks.js",
+      "src/library/busRoute.js",
+      "src/library/sgTransitSearch.js",
       "src/library/controller.js",
       "src/library/extent.js",
       "src/library/camera.js",
