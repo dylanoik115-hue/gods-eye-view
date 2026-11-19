@@ -1114,11 +1114,15 @@ const LIVE_MODEL_TICK_MS = 100;
 const DEG = Math.PI / 180;
 
 /** A round dot as an icon, for dots that glide (icons move on the renderer's clock). */
-function liveDotImage(css) {
+function liveDotImage(css, opacity = 1) {
   return {
-    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="${css}" stroke="rgba(0,0,0,0.65)" stroke-width="2"/></svg>`,
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="${css}" fill-opacity="${opacity}" stroke="rgba(0,0,0,${0.65 * opacity})" stroke-width="2"/></svg>`,
   };
 }
+
+/** A moving dot is drawn this much larger than one that holds. */
+const LIVE_DOT_MOVING_PX = 9;
+const LIVE_DOT_HOLDING_PX = 5;
 
 /**
  * A dense live dataset drawn as dots (`display.dots`): every point a small
@@ -1157,7 +1161,10 @@ export function createLibraryDotsLayer(
   const id = libraryLayerId(entry.id);
   const cssFill = entry.display.color || DEFAULT_DATASET_COLOR;
   const color = cssColor(cssFill) ?? [1, 1, 1, 1];
+  // Moving dots bright and larger; dots that hold (a taxi at a stand) small
+  // and faint, so what moves is what the eye finds.
   const image = liveDotImage(cssFill);
+  const holdingImage = liveDotImage(cssFill, 0.45);
   const tickMs = entry.source.cacheSeconds * 1000 + LIVE_DOT_TICK_SLACK_MS;
   /** Whether dots glide: icons on the renderer's clock, else still points. */
   let glides = false;
@@ -1277,7 +1284,8 @@ export function createLibraryDotsLayer(
             (from.lon - position.lon) * METRES_PER_DEG * cos,
           )
         : 0;
-      if (from && moved >= LIVE_DOT_STILL_M)
+      const gliding = Boolean(from) && moved >= LIVE_DOT_STILL_M;
+      if (gliding)
         trails.push({
           id: dotId,
           positions: [at(from), to],
@@ -1302,14 +1310,15 @@ export function createLibraryDotsLayer(
         pos: to,
         height: 'absolute',
         disableDepthTest: Infinity,
-        image,
-        size: [LIVE_DOT_PX + 2, LIVE_DOT_PX + 2],
+        image: gliding ? image : holdingImage,
+        size: gliding
+          ? [LIVE_DOT_MOVING_PX, LIVE_DOT_MOVING_PX]
+          : [LIVE_DOT_HOLDING_PX, LIVE_DOT_HOLDING_PX],
         // Nearer than this the dot is a vehicle model instead.
         ...(vehicle ? { displayRange: [LIVE_MODEL_RANGE_M, Infinity] } : {}),
-        motion:
-          from && moved >= LIVE_DOT_STILL_M
-            ? { kind: 'lerp', from: at(from), to, t0, t1 }
-            : { kind: 'hold' },
+        motion: gliding
+          ? { kind: 'lerp', from: at(from), to, t0, t1 }
+          : { kind: 'hold' },
       };
     });
     drawnDots = next;
