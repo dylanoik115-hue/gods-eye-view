@@ -1,3 +1,23 @@
+# God's Eye View: Singapore
+
+This is my fork of [God's Eye View](https://github.com/bilawalsidhu/gods-eye-view) by Bilawal Sidhu and contributors. They built the 3D globe. I added live Singapore transport on top of it.
+
+**What I added**
+
+- **Live buses.** 3D buses that follow their real routes between stops, coloured by how full they are. Boards at the stops nearest you show the next arrivals.
+- **Live taxis.** Thousands of available taxis, driven along real roads between updates. The public feed has no taxi IDs and only sends snapshots, so the app works out which dot probably became which.
+- **Search.** Type a postcode, a bus stop or "track bus 190" and the camera goes there. You can follow a bus along its route.
+- **Traffic cameras** at Woodlands, Tuas and Sentosa.
+- **A simpler view** with a quick dock, so you can switch layers without the full control panel.
+
+**Run it:** follow the Quick Start below. Taxis work without a key. Buses need a free LTA DataMall account key, saved in `.env` as `LTA_DATAMALL_ACCOUNT_KEY`.
+
+The main code is in `src/library/` (`sgBus.js`, `busRoute.js`, `liveTracks.js`, `roadRoute.js`, `sgTransitSearch.js`) and `server/providers/sgbus.js`.
+
+The original README follows.
+
+---
+
 <div align="center">
 
 # 🌐 God's Eye View
